@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+ android:id="@+id/pv_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+ android:orientation="vertical" android:padding="16dp" android:gravity="center_vertical" android:background="@drawable/pv_widget_glass_bg">
+ <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="PATTUVAULT" android:textColor="#C9C4FF" android:textSize="10sp" android:letterSpacing="0.16" android:textStyle="bold"/>
+ <TextView android:id="@+id/pv_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:layout_marginTop="7dp"/>
+ <TextView android:id="@+id/pv_widget_subtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#E6E8FF" android:textSize="13sp" android:layout_marginTop="6dp"/>
+ <TextView android:id="@+id/pv_widget_footer" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#BFC7FF" android:textSize="11sp" android:layout_marginTop="12dp"/>
+</LinearLayout>

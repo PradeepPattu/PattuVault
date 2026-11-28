@@ -1,0 +1,10 @@
+// Applied from android/app/build.gradle (projectDir = android/app).
+// Telegram remains fail-closed until the official JSON-Java JNI library is built.
+def tdlibJava = file("src/main/java/org/drinkless/tdlib/JsonClient.java")
+def tdlibArm64 = file("src/main/jniLibs/arm64-v8a/libtdjsonjava.so")
+if (tdlibJava.exists() && tdlibArm64.exists()) {
+    android.sourceSets.main.jniLibs.srcDirs += [file("src/main/jniLibs")]
+    logger.lifecycle("PattuVault: official TDLib JSON-Java ARM64 artifacts detected.")
+} else {
+    logger.lifecycle("PattuVault: TDLib native runtime is pending. Build tools/tdlib-src/example/android for JSONJava and install libtdjsonjava.so.")
+}
