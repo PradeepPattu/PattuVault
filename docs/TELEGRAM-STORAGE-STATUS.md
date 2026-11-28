@@ -1,45 +1,25 @@
-# Telegram Storage — implementation status and next build stage
+# Telegram authentication and storage status
 
-## Verified in the supplied source archive
+## What is present
 
-- Expo SDK: `~54.0.0`
-- React Native: `0.81.5`
-- Android package: `com.pattu.pattuvault`
-- New Architecture: enabled
-- A native package named `PattuVaultTelegram` is registered in `MainApplication.kt`.
-- `src/services/telegram.ts` calls the native module boundary.
-- The current Kotlin module is explicitly a placeholder and rejects configuration/authentication calls.
-- `android/tdlib.gradle` expects generated Java files at:
-  - `android/app/src/main/java/org/drinkless/tdlib/Client.java`
-  - `android/app/src/main/java/org/drinkless/tdlib/TdApi.java`
-- It also expects `android/app/src/main/jniLibs/arm64-v8a/libtdjni.so`.
+- `src/services/telegram.ts` is the typed JavaScript boundary to the Android bridge.
+- `android/app/src/main/java/com/pattu/pattuvault/TelegramNativeModule.kt` implements official TDLib JSON authentication and storage requests.
+- `android/app/src/main/java/org/drinkless/tdlib/JsonClient.java` and `android/app/src/main/jniLibs/arm64-v8a/libtdjsonjava.so` are present. The packaged native runtime is ARM64-only.
+- Telegram API credentials and a generated database encryption key are encrypted with an Android Keystore AES-GCM key. Login codes, two-step passwords and session values are not written to JavaScript storage.
+- The onboarding flow requests API ID/hash before phone verification because Telegram's official MTProto/TDLib flow requires the application credentials to initialize TDLib first. TDLib reports the available code type; an SMS request is offered only when TDLib reports SMS as its next permitted method.
+- After login, the connection test calls `getMe` and reports success only after the authorized account response is returned.
 
-## Missing items
+## Verification limits
 
-The archive does not contain the generated TDLib Java API under the Android app source tree or any `libtdjni.so` under `android/app/src/main/jniLibs`. The TDLib source tree and Android example build scripts are present, but source code is not a substitute for compiled Android JNI binaries.
+- TypeScript and Android Kotlin compilation do not prove Telegram login works against Telegram's service.
+- A physical ARM64 Android device and valid credentials from Telegram's developer portal are required to test app-code delivery, permitted SMS fallback, two-step verification, reconnect/session restoration and account details.
+- 32-bit Android devices do not have a matching JNI library in this project.
+- Telegram native file operations are not wired into the local Storage screen. The current Photos/Files browser continues to use its existing on-device index. Do not describe those files as Telegram-backed or uploaded.
+- Telegram channel folder metadata and file transfer reliability remain separate work; do not switch the active storage backend before those features are integrated and device-tested.
 
-## Do not do these things
+## Safe operating rules
 
-- Do not add empty/fake `.so` files.
-- Do not remove the existing Google Drive implementation.
-- Do not put API hash, phone number, OTP or 2FA password in source code, README, Gradle files or Git.
-- Do not claim Telegram authentication or storage is working until tested on a device.
-
-## Required implementation sequence
-
-1. Complete a reproducible official TDLib Android build for `arm64-v8a` first.
-2. Copy generated Java sources and `libtdjni.so` into the exact locations expected by `android/tdlib.gradle`.
-3. Implement a real TDLib client lifecycle and authorization state listener in `TelegramNativeModule.kt`.
-4. Persist TDLib's encryption key/session using Android Keystore-backed storage; never expose the key to JS logs.
-5. Add API ID/API hash configuration through a local ignored configuration file or secure local setup flow. Do not commit it.
-6. Implement private-channel selection and verify that the selected channel is private and owned/accessible by the signed-in account.
-7. Implement file transfer with progress, cancellation, retry and network interruption handling.
-8. Implement virtual folder metadata locally. Telegram channels do not provide normal nested folders; folder hierarchy must be represented by PattuVault metadata.
-9. Implement rename safely: upload replacement, verify it, then delete the previous channel message.
-10. Implement delete only after explicit confirmation.
-11. Integrate the Storage screen after the native API and metadata layer are complete.
-12. Test login, app restart/session persistence, upload, download, preview, folder navigation, rename, delete, offline/retry and logout on the target Android phone.
-
-## Current user data safety
-
-Google Drive remains the active Storage screen backend in this snapshot. Keep it until Telegram passes the above tests and the owner explicitly authorizes a backend switch.
+- Never put API hashes, phone numbers, OTPs, 2FA passwords or session data in source, logs, screenshots or ordinary storage.
+- Do not claim a Telegram connection until the authorized `getMe` request succeeds.
+- SMS is not guaranteed for every account. Follow only the code-delivery state TDLib reports.
+- Keep Google sign-in available as the alternative onboarding route.

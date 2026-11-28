@@ -4,7 +4,7 @@ Personal Android-first app built with Expo SDK 54, React Native 0.81.5 and TypeS
 
 ## Current modules
 
-- **Storage:** Google Drive multi-account file manager (current implemented backend).
+- **Storage:** device-local file browser with separate Photos and Files folders. Google Drive remains available for encrypted backups and connected accounts; the local file browser does not sync files to Telegram or Drive.
 - **Money:** lending/borrowing records and repayments.
 - **Home:** dashboard summaries.
 - **Tasks:** reminders and local notifications.
@@ -12,31 +12,18 @@ Personal Android-first app built with Expo SDK 54, React Native 0.81.5 and TypeS
 - **Laddu AI:** optional provider-based assistant.
 - **Backup:** encrypted app-data backup.
 
-## Telegram storage status
+## Telegram status
 
-Telegram Personal Account storage is **not yet operational** in this source snapshot.
+The project includes an official TDLib JSON-Java bridge and an ARM64 Android JNI library. Telegram phone authentication requires API ID/API hash before the phone-number request; the app asks for them first, then follows TDLib's actual app/SMS code route and optional two-step password state. Credentials and the generated database encryption key are encrypted in Android Keystore-backed preferences.
 
-The repository contains:
-- `src/services/telegram.ts`: a fail-closed JavaScript boundary.
-- `TelegramNativeModule.kt`: a placeholder native module; authentication methods reject until TDLib is integrated.
-- `android/tdlib.gradle`: checks for generated TDLib Java sources and `libtdjni.so`.
+The supplied Telegram native artifacts are ARM64-only. Authentication and the post-login `getMe` connection test still need to be exercised on a supported physical Android device with valid Telegram API credentials. Google sign-in remains available as an alternative.
 
-The Android app does **not** currently contain the generated TDLib Java API or the Android `libtdjni.so` binaries. Therefore Telegram login, private-channel discovery, file upload/download, folder metadata, rename and delete are not ready to use. Do not enter API credentials or expect Telegram storage to work until the native TDLib build and bridge are completed and tested.
-
-The next implementation stage is:
-1. Build official TDLib for Android using the Android SDK/NDK already installed.
-2. Add generated TDLib Java sources and ABI-specific JNI libraries to the Android app.
-3. Replace the placeholder `TelegramNativeModule.kt` with a real TDLib client/authentication bridge.
-4. Store the TDLib database encryption key and session data securely on-device.
-5. Implement private-channel selection and file operations.
-6. Add a local metadata database for virtual folders and file-to-message mapping.
-7. Connect the Storage screen to Telegram only after authentication and file operations pass device tests.
-
-Google Drive support is intentionally retained until Telegram passes real-device tests and the owner explicitly approves changing the default backend.
+Telegram's native file methods are not connected to the current Storage screen. That screen intentionally continues to browse device-local files; no Telegram cloud upload or sync is claimed.
 
 ## Setup and validation
 
 - Read `docs/SETUP.md` for the existing Google/Android setup.
+- Read `docs/TELEGRAM-STORAGE-STATUS.md` for Telegram API and storage integration limits.
 - Read `docs/TEST_PLAN.md` before testing a release candidate.
 - Read `docs/VALIDATION_STATUS.md` for the validation status of this source snapshot.
 
@@ -57,4 +44,5 @@ Build and test on a real Android device before relying on storage, authenticatio
 - Never commit Telegram API hashes, API credentials, login codes, 2FA passwords, signing keys or local secret files.
 - Do not paste API credentials into chat.
 - Keep personal Telegram sessions private; do not share the TDLib database/session directory.
+- GitHub release checking is present but disabled until `UPDATE_SOURCE.owner` and `UPDATE_SOURCE.repo` are configured in `src/services/updates.ts`. APKs are not downloaded or installed by the app.
 - No production-readiness or independent security-audit claim is made for this source snapshot.

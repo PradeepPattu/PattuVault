@@ -3,18 +3,31 @@ import { fromB64, toB64 } from '../lib/bytes';
 import { deriveKey, randomBytes } from '../lib/crypto';
 import { KEYS, secure } from './secure';
 
-// A 6-digit PIN has no meaningful offline protection from iterations; the lockout below and the
-// hardware-backed SecureStore are what protect it. Keep this fast so unlocking feels instant.
+// The lockout and hardware-backed SecureStore protect the low-entropy numeric PIN.
 const PIN_ITERATIONS = 2_000;
+export type PinLength = 4 | 6;
+export const NEW_PIN_LENGTH: PinLength = 4;
 
 export async function savePin(pin: string) {
+  if (!/^(?:\d{4}|\d{6})$/.test(pin)) throw new Error('The app PIN must contain exactly four or six digits.');
   const salt = randomBytes(16);
   const hash = await deriveKey(pin, salt, PIN_ITERATIONS);
-  await secure.set(KEYS.pin, JSON.stringify({ s: toB64(salt), h: toB64(hash), it: PIN_ITERATIONS }));
+  await secure.set(KEYS.pin, JSON.stringify({ s: toB64(salt), h: toB64(hash), it: PIN_ITERATIONS, length: pin.length }));
   await secure.del(KEYS.lock);
 }
 
 export const hasPin = async () => !!(await secure.get(KEYS.pin));
+
+export async function pinLength(): Promise<PinLength> {
+  const raw = await secure.get(KEYS.pin);
+  if (!raw) return NEW_PIN_LENGTH;
+  try {
+    const stored = JSON.parse(raw).length;
+    return stored === 4 || stored === 6 ? stored : NEW_PIN_LENGTH;
+  } catch {
+    return NEW_PIN_LENGTH;
+  }
+}
 
 type Lockout = { fails: number; until: number };
 async function readLockout(): Promise<Lockout> {

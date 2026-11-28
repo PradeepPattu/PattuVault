@@ -67,7 +67,15 @@ export interface Settings {
   aiShareContext: boolean;
 }
 
-export interface Profile { name: string; email: string; picture?: string; googleSub: string }
+export interface Profile {
+  name: string;
+  email: string;
+  picture?: string;
+  googleSub?: string;
+  authProvider?: 'google' | 'telegram';
+  telegramPhone?: string;
+  telegramUsername?: string;
+}
 
 export interface BackupData {
   format: 'PATTUVAULT_BACKUP';

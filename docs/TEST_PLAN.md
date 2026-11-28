@@ -14,7 +14,13 @@ Do not call a build production-ready until all applicable checks below pass on t
 ## Onboarding and security
 
 - [ ] Fresh install: Google consent opens and returns to the app reliably.
-- [ ] Profile name, 6-digit PIN and optional biometric enrollment work.
+- [ ] Telegram sign-in starts only when TDLib is available; API ID/hash are accepted before phone verification and never displayed after submission.
+- [ ] Telegram code-delivery instructions match TDLib state; SMS is offered only when TDLib reports it as an available next method.
+- [ ] Telegram two-step password is requested only when TDLib enters its password state; post-login `getMe` succeeds before connection shows green.
+- [ ] Google sign-in remains available if Telegram is unavailable or cannot be completed.
+- [ ] Profile name, four-digit PIN and optional biometric enrollment work.
+- [ ] Existing six-digit PINs still unlock; changing one replaces it with a four-digit PIN.
+- [ ] Notification, Contacts and exact-alarm permissions are requested individually and UI reflects Android's confirmed state after denial/grant.
 - [ ] Wrong PIN attempts enforce increasing lockout.
 - [ ] Lock on background/resume follows each configured timeout.
 - [ ] Screenshot blocking behaves as described on the target Android versions.
@@ -35,6 +41,22 @@ Do not call a build production-ready until all applicable checks below pass on t
 - [ ] Rename and trash affect only the selected account's file.
 - [ ] Expired/revoked token prompts reconnect without losing local data.
 - [ ] Remove account revokes its refresh token and removes it from the combined view.
+
+## Device-local Photos and Files
+
+- [ ] Photos and Files show independent folder trees; opening a folder shows only its child folders and matching files.
+- [ ] Create, rename, delete, enter and return from nested folders without losing the local index.
+- [ ] Photos does not display a recent-files/photos section; photo groups and thumbnails are scoped to the current folder.
+- [ ] Albums shows actual Photos folders only; no sample or synthetic albums appear.
+- [ ] Pinch changes grid columns; vertical scrolling and two-finger pinches do not switch Dashboard/Storage/Money tabs.
+- [ ] Image and video previews open full-screen; video native controls, adjacent-media buttons, explicit share and Android back dismissal work.
+- [ ] Missing files and unsupported media show an honest error; importing, browsing and deleting remain local.
+
+## GitHub release check
+
+- [ ] With empty owner/repo constants, Settings reports “Update source not configured” and makes no network request.
+- [ ] After configuring a test repository, verify the latest release version against the installed version and handle no-release/API/network errors.
+- [ ] Do not claim APK download/validation/install support until an Android-compatible signed update pipeline and explicit installer handoff are implemented and tested.
 
 ## Money and tasks
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { biometricPrompt, verifyPin } from '../services/security';
+import { biometricPrompt, pinLength, verifyPin } from '../services/security';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { PinPad } from './Chrome';
@@ -13,9 +13,12 @@ export function useReauth(): [() => Promise<boolean>, React.ReactNode] {
   const toast = useUI((s) => s.showToast);
   const [open, setOpen] = useState(false);
   const [pin, setPin] = useState('');
+  const [length, setLength] = useState(4);
   const [shake, setShake] = useState(0);
   const resolver = useRef<((ok: boolean) => void) | null>(null);
   const until = useRef(0);
+
+  React.useEffect(() => { pinLength().then(setLength).catch(() => setLength(4)); }, []);
 
   const finish = (ok: boolean) => { if (ok) until.current = Date.now() + 45_000; setOpen(false); setPin(''); resolver.current?.(ok); resolver.current = null; };
 
@@ -28,7 +31,7 @@ export function useReauth(): [() => Promise<boolean>, React.ReactNode] {
 
   const check = async (v: string) => {
     setPin(v);
-    if (v.length !== 6) return;
+    if (v.length !== length) return;
     const r = await verifyPin(v);
     if (r.ok) return finish(true);
     setShake((s) => s + 1); setPin('');
@@ -38,7 +41,7 @@ export function useReauth(): [() => Promise<boolean>, React.ReactNode] {
   const node = (
     <Sheet visible={open} onClose={() => finish(false)} title="Confirm it's you">
       <T v="small" style={{ marginBottom: 24 }}>Enter your PIN to continue.</T>
-      <View style={{ alignItems: 'center', paddingBottom: 12 }}><PinPad value={pin} onChange={check} shake={shake} /></View>
+      <View style={{ alignItems: 'center', paddingBottom: 12 }}><PinPad value={pin} onChange={check} length={length} shake={shake} /></View>
     </Sheet>
   );
   return [ask, node];

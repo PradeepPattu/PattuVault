@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
 import React, { useEffect, useState } from 'react';
-import { Alert, Switch, View } from 'react-native';
+import { Alert, Linking, Switch, View } from 'react-native';
 import { dateStr, bytes, timeStr } from '../lib/format';
 import { PROVIDERS, askLaddu } from '../services/ai';
 import { performBackup } from '../services/autobackup';
@@ -8,7 +9,8 @@ import { BackupInfo, exportBackupFile, findBackups, getStoredBackupKey, importBa
 import { BackupKey, makeBackupKey } from '../lib/crypto';
 import { signInWithGoogle } from '../services/google';
 import { KEYS, secure } from '../services/secure';
-import { biometricAvailable, biometricPrompt, savePin, verifyPin } from '../services/security';
+import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, PinLength, pinLength, savePin, verifyPin } from '../services/security';
+import { checkForUpdates, UpdateCheck } from '../services/updates';
 import { useDrive } from '../state/drive';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
@@ -27,7 +29,18 @@ export function Profile({ onClose }: { onClose: () => void }) {
   const { push, clearOverlays, showToast } = useUI();
   const [editName, setEditName] = useState(false);
   const [name, setName] = useState(profile?.name ?? '');
+  const [updateState, setUpdateState] = useState<UpdateCheck | { kind: 'checking' } | { kind: 'failed'; message: string } | null>(null);
   const lastBackup = settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))}` : 'Never backed up';
+  const installedVersion = Constants.expoConfig?.version ?? '0.0.0';
+  async function checkUpdates() {
+    setUpdateState({ kind: 'checking' });
+    try { setUpdateState(await checkForUpdates(installedVersion)); }
+    catch (error) { setUpdateState({ kind: 'failed', message: error instanceof Error ? error.message : 'Could not check for updates.' }); }
+  }
+  async function openUpdateRelease(url: string) {
+    try { await Linking.openURL(url); }
+    catch { showToast('Could not open the GitHub release page.', 'error'); }
+  }
   return (
     <Overlay title="Profile" onClose={onClose}>
       <View style={{ alignItems: 'center', marginVertical: 10 }}>
@@ -36,16 +49,50 @@ export function Profile({ onClose }: { onClose: () => void }) {
         <T v="small">{profile?.email}</T>
         <View style={{ marginTop: 12 }}><Button title="Edit name" variant="soft" small icon="create-outline" onPress={() => { setName(profile?.name ?? ''); setEditName(true); }} /></View>
       </View>
-      <SectionTitle>Google account</SectionTitle>
+      {profile?.authProvider === 'telegram' && (
+        <Card pad={14} r={20} style={{ marginTop: 16 }}>
+          <T v="h3">Telegram account</T>
+          {profile.telegramPhone ? <T v="small" style={{ marginTop: 4 }}>{profile.telegramPhone}</T> : null}
+          {profile.telegramUsername ? <T v="small" style={{ marginTop: 2 }}>@{profile.telegramUsername}</T> : null}
+        </Card>
+      )}
+      <SectionTitle>{profile?.authProvider === 'telegram' ? 'Google Drive accounts' : 'Google account'}</SectionTitle>
       <Card pad={8}>
-        <Row icon="logo-google" color="#0A84FF" title={profile?.email ?? ''} sub="Signed-in Google identity" />
-        <Row icon="albums-outline" color="#0A84FF" title="Connected Drive accounts" sub={`${accounts.length} connected`} onPress={() => push('accounts')} last />
+        {profile?.googleSub ? <Row icon="logo-google" color="#0A84FF" title={profile.email} sub="Signed-in Google identity" /> : null}
+        <Row icon="albums-outline" color="#0A84FF" title={accounts.length ? 'Connected Drive accounts' : 'Connect a Google Drive account'} sub={`${accounts.length} connected`} onPress={() => push('accounts')} last />
       </Card>
       <SectionTitle>Data & security</SectionTitle>
       <Card pad={8}>
         <Row icon="cloud-upload-outline" color={accents.storage} title="Backup & restore" sub={lastBackup} onPress={() => push('backup')} />
         <Row icon="shield-checkmark-outline" color={accents.money} title="Security" sub="PIN, biometrics, auto-lock" onPress={() => push('security')} />
         <Row icon="sparkles-outline" color={ACCENT} title="Laddu AI" sub={`${PROVIDERS.find((p) => p.id === settings.aiProvider)?.name} · API key`} onPress={() => push('ai')} last />
+      </Card>
+      <SectionTitle>App updates</SectionTitle>
+      <Card pad={14} r={20}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+          <Ionicons name="cloud-download-outline" size={22} color={ACCENT} />
+          <View style={{ flex: 1 }}>
+            <T v="h3">PattuVault · v{installedVersion}</T>
+            <T v="small">
+              {!updateState ? 'Check the configured GitHub release source.' :
+                updateState.kind === 'checking' ? 'Checking for a newer release…' :
+                updateState.kind === 'unconfigured' ? 'Update source not configured.' :
+                updateState.kind === 'current' ? `Up to date · latest release ${updateState.latestVersion}` :
+                updateState.kind === 'available' ? `Release ${updateState.latestVersion} is available.` :
+                updateState.message}
+            </T>
+          </View>
+        </View>
+        <Button title="Check for updates" icon="refresh" variant="soft" loading={updateState?.kind === 'checking'} onPress={checkUpdates} />
+        {updateState?.kind === 'available' && (
+          <View style={{ marginTop: 9 }}>
+            <Button title="Open GitHub release" icon="open-outline" onPress={() => openUpdateRelease(updateState.releaseUrl)} />
+            <T v="cap" style={{ marginTop: 7, lineHeight: 17 }}>Android requires you to download and approve installation. PattuVault does not install updates silently.</T>
+          </View>
+        )}
+        {updateState?.kind === 'unconfigured' && (
+          <T v="cap" style={{ marginTop: 7, lineHeight: 17 }}>Set the GitHub owner and repository in src/services/updates.ts before release checks can run.</T>
+        )}
       </Card>
       <View style={{ marginTop: 26 }}>
         <Button title="Sign out & erase this phone" icon="log-out-outline" variant="danger" onPress={() => Alert.alert('Erase all data on this phone?', 'Reminders, money records and passwords are removed from this device and Google access is revoked. Your Drive backup stays safe, so you can restore after signing in again.\n\nIf you have no backup, this data is lost forever.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Erase', style: 'destructive', onPress: async () => { clearOverlays(); await wipeAll(); } }])} />
@@ -204,6 +251,8 @@ export function SecurityScreen({ onClose }: { onClose: () => void }) {
   const toast = useUI((s) => s.showToast);
   const [pinSheet, setPinSheet] = useState(false);
   const [stage, setStage] = useState<'old' | 'new' | 'confirm'>('old');
+  const [storedPinLength, setStoredPinLength] = useState<PinLength>(NEW_PIN_LENGTH);
+  const [selectedPinLength, setSelectedPinLength] = useState<PinLength>(NEW_PIN_LENGTH);
   const [pin, setPin] = useState(''); const [first, setFirst] = useState(''); const [shake, setShake] = useState(0);
 
   async function toggleBio(v: boolean) {
@@ -215,16 +264,25 @@ export function SecurityScreen({ onClose }: { onClose: () => void }) {
   }
   async function onPin(v: string) {
     setPin(v);
-    if (v.length !== 6) return;
+    if (v.length !== (stage === 'old' ? storedPinLength : selectedPinLength)) return;
     if (stage === 'old') { const r = await verifyPin(v); if (r.ok) { setPin(''); setStage('new'); } else { setShake((s) => s + 1); setPin(''); toast(r.lockedMs ? 'Too many attempts. Try later.' : 'Wrong PIN.', 'error'); } }
     else if (stage === 'new') { setFirst(v); setPin(''); setStage('confirm'); }
-    else if (v === first) { await savePin(v); setPinSheet(false); toast('PIN changed.'); }
+    else if (v === first) { await savePin(v); setStoredPinLength(selectedPinLength); setPinSheet(false); toast('PIN changed.'); }
     else { setShake((s) => s + 1); setPin(''); setStage('new'); toast("PINs didn't match.", 'error'); }
   }
+  function choosePinLength(value: string) {
+    const length: 4 | 6 = value === '6' ? 6 : 4;
+    if (length === selectedPinLength) return;
+    setSelectedPinLength(length);
+    setPin('');
+    setFirst('');
+    setStage('new');
+  }
+  useEffect(() => { pinLength().then(setStoredPinLength).catch(() => setStoredPinLength(NEW_PIN_LENGTH)); }, []);
   return (
     <Overlay title="Security" onClose={onClose}>
       <Card pad={8}>
-        <Row icon="keypad-outline" color={accents.money} title="Change PIN" sub="6-digit app PIN" onPress={() => { setStage('old'); setPin(''); setPinSheet(true); }} />
+        <Row icon="keypad-outline" color={accents.money} title="Change PIN" sub={`${storedPinLength}-digit app PIN`} onPress={() => { setStage('old'); setSelectedPinLength(storedPinLength); setPin(''); setPinSheet(true); }} />
         <Row icon="finger-print" color={accents.money} title="Biometric unlock" sub="Fingerprint or face" right={<Toggle value={settings.biometric} onChange={toggleBio} />} />
         <Row icon="eye-off-outline" color={accents.money} title="Block screenshots" sub="Also hides the app in recent apps" right={<Toggle value={settings.blockScreenshots} onChange={(v) => setSettings({ blockScreenshots: v })} />} last />
       </Card>
@@ -232,7 +290,8 @@ export function SecurityScreen({ onClose }: { onClose: () => void }) {
       <Card><T v="small" style={{ marginBottom: 12 }}>Ask for PIN after leaving the app for:</T><Chips accent={accents.money} value={String(settings.lockTimeoutSec)} onChange={(k) => setSettings({ lockTimeoutSec: Number(k) })} options={TIMEOUTS} /></Card>
       <T v="small" style={{ marginTop: 14, marginHorizontal: 6, lineHeight: 18, fontSize: 12.5 }}>After 5 wrong PIN attempts the app locks for a short time, which grows with every further mistake. Passwords are encrypted with a key held in the phone's secure hardware store.</T>
       <Sheet visible={pinSheet} onClose={() => setPinSheet(false)} title={stage === 'old' ? 'Current PIN' : stage === 'new' ? 'New PIN' : 'Confirm new PIN'}>
-        <View style={{ alignItems: 'center', paddingVertical: 14 }}><PinPad value={pin} onChange={onPin} shake={shake} /></View>
+        {stage !== 'old' && <View style={{ marginTop: 8, marginBottom: 4 }}><T v="small" style={{ marginBottom: 10 }}>Choose a PIN length</T><Chips value={String(selectedPinLength)} onChange={choosePinLength} options={[{ key: '4', label: '4 digits' }, { key: '6', label: '6 digits' }]} /></View>}
+        <View style={{ alignItems: 'center', paddingVertical: 14 }}><PinPad value={pin} onChange={onPin} length={stage === 'old' ? storedPinLength : selectedPinLength} shake={shake} /></View>
       </Sheet>
     </Overlay>
   );

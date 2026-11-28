@@ -2,7 +2,7 @@ import * as Notifications from 'expo-notifications';
 import * as ScreenCapture from 'expo-screen-capture';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, View } from 'react-native';
+import { AppState, BackHandler, PanResponder, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Home } from './src/screens/Home';
 import { Laddu } from './src/screens/Laddu';
@@ -29,6 +29,27 @@ function Shell() {
   const { tab, setTab, drawer, setDrawer, stack, push, pop, clearOverlays } = useUI();
   const lock = useApp((s) => s.lock);
   const locked = useApp((s) => s.phase === 'locked');
+  const swipeState = useRef({ tab, drawer, hasOverlay: stack.length > 0, locked });
+  swipeState.current = { tab, drawer, hasOverlay: stack.length > 0, locked };
+  const sectionSwipe = useRef(PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) => {
+      const state = swipeState.current;
+      return !state.locked && !state.drawer && !state.hasOverlay &&
+        ['home', 'storage', 'money'].includes(state.tab) &&
+        gesture.numberActiveTouches === 1 &&
+        Math.abs(gesture.dx) >= 90 &&
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.6;
+    },
+    onPanResponderRelease: (_event, gesture) => {
+      const state = swipeState.current;
+      if (state.locked || state.drawer || state.hasOverlay) return;
+      if (gesture.numberActiveTouches !== 1 || Math.abs(gesture.dx) < 105 || Math.abs(gesture.dx) <= Math.abs(gesture.dy) * 1.6) return;
+      const sections: TabKey[] = ['home', 'storage', 'money'];
+      const current = sections.indexOf(swipeState.current.tab as TabKey);
+      const next = current + (gesture.dx < 0 ? 1 : -1);
+      if (current >= 0 && next >= 0 && next < sections.length) setTab(sections[next]);
+    },
+  })).current;
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -67,7 +88,7 @@ function Shell() {
   };
 
   return (
-    <View style={{ flex: 1 }} importantForAccessibility={locked ? 'no-hide-descendants' : 'auto'}>
+    <View style={{ flex: 1 }} importantForAccessibility={locked ? 'no-hide-descendants' : 'auto'} {...sectionSwipe.panHandlers}>
       {(Object.keys(SCREENS) as TabKey[]).map((k) => {
         const S = SCREENS[k];
         return tab === k ? <View key={k} style={{ flex: 1 }}><S /></View> : null;

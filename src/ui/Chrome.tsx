@@ -106,7 +106,7 @@ export function Drawer({ items, open, onClose, footerItems }: { items: DrawerIte
 }
 
 // ---------- PIN keypad ----------
-export function PinPad({ value, onChange, length = 6, shake = 0, onBiometric, disabled, accent = ACCENT }: { value: string; onChange: (v: string) => void; length?: number; shake?: number; onBiometric?: () => void; disabled?: boolean; accent?: string }) {
+export function PinPad({ value, onChange, length = 4, shake = 0, onBiometric, disabled, accent = ACCENT }: { value: string; onChange: (v: string) => void; length?: number; shake?: number; onBiometric?: () => void; disabled?: boolean; accent?: string }) {
   const sx = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (!shake) return;

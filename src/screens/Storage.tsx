@@ -3,8 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Pressable, TextInput, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { Alert, BackHandler, Image, Modal, Pressable, TextInput, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { accents, colors, shadow } from '../theme';
 import { Page } from '../ui/Chrome';
 import { Button, Card, Field, IconButton, Ring, T } from '../ui/kit';
@@ -22,6 +23,15 @@ const CATEGORIES: { key: FileCategory; title: string; subtitle: string; icon: ke
   { key: 'music', title: 'Music', subtitle: 'Audio & songs', icon: 'musical-notes-outline', tint: '#A06AE8' },
 ];
 const formatSize = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+const dateLabel = (timestamp: number) => {
+  const date = new Date(timestamp);
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+};
 const categoryFor = (mime: string): FileCategory => mime.startsWith('image/') ? 'gallery' : mime.startsWith('video/') ? 'videos' : mime.startsWith('audio/') ? 'music' : 'files';
 const safeName = (name: string) => name.replace(/[^\w.\- ]/g, '_').slice(0, 100) || 'file';
 
@@ -50,6 +60,18 @@ const StorageTile = memo(function StorageTile({ item, width, onOpen, onActions }
   </View>;
 });
 
+function VideoPreview({ uri }: { uri: string }) {
+  const player = useVideoPlayer(uri, (instance) => { instance.play(); });
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const sub = player.addListener('statusChange', (event) => setFailed(event.status === 'error'));
+    return () => sub.remove();
+  }, [player]);
+  return failed
+    ? <T v="body" c="#fff" style={{ textAlign: 'center' }}>This video could not be played on this device.</T>
+    : <VideoView style={{ width: '100%', flex: 1 }} player={player} contentFit="contain" nativeControls allowsFullscreen />;
+}
+
 export function Storage() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [hydrated, setHydrated] = useState(false);
@@ -62,6 +84,7 @@ export function Storage() {
   const [modal, setModal] = useState<{ mode: 'create' | 'rename'; id?: string } | null>(null);
   const [name, setName] = useState('');
   const [preview, setPreview] = useState<Entry | null>(null);
+  const [galleryMode, setGalleryMode] = useState<'photos' | 'albums'>('photos');
   const [limit, setLimit] = useState(50);
   const [gridColumns, setGridColumns] = useState(5);
   const [gridWidth, setGridWidth] = useState(0);
@@ -88,6 +111,15 @@ export function Storage() {
   };
   const handleGridTouchEnd = () => { pinchDistance.current = null; };
   const currentFolder = folderPath[folderPath.length - 1]?.id ?? null;
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (preview) { setPreview(null); return true; }
+      if (folderPath.length) { setFolderPath((old) => old.slice(0, -1)); return true; }
+      return false;
+    });
+    return () => sub.remove();
+  }, [folderPath.length, preview]);
 
   useEffect(() => {
     let active = true;
@@ -118,16 +150,34 @@ export function Storage() {
   }), [entries]);
 
   const visible = useMemo(() => {
-    const list = entries.filter(e => e.parentId === currentFolder && (category === 'all' || e.kind === 'folder' || e.category === category) && (typeFilter === 'all' || e.kind === typeFilter) && (!debouncedQuery || e.name.toLowerCase().includes(debouncedQuery)));
+    const list = entries.filter(e =>
+      e.parentId === currentFolder &&
+      (category === 'all' || e.category === category) &&
+      (category !== 'gallery' || galleryMode !== 'albums' || e.kind === 'folder') &&
+      (typeFilter === 'all' || e.kind === typeFilter) &&
+      (!debouncedQuery || e.name.toLowerCase().includes(debouncedQuery)));
     list.sort((a, b) => sort === 'newest' ? b.createdAt - a.createdAt : sort === 'size' ? b.size - a.size : Number(b.kind === 'folder') - Number(a.kind === 'folder') || a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
     return list;
-  }, [entries, currentFolder, category, debouncedQuery, typeFilter, sort]);
+  }, [entries, currentFolder, category, galleryMode, debouncedQuery, typeFilter, sort]);
+
+  const photoGroups = useMemo(() => {
+    if (category !== 'gallery' || galleryMode !== 'photos') return [];
+    const photos = visible.slice(0, limit).filter((entry) => entry.kind === 'file');
+    const groups = new Map<string, { label: string; entries: Entry[] }>();
+    for (const photo of photos) {
+      const label = dateLabel(photo.createdAt);
+      const group = groups.get(label);
+      if (group) group.entries.push(photo);
+      else groups.set(label, { label, entries: [photo] });
+    }
+    return [...groups.values()].sort((a, b) => b.entries[0].createdAt - a.entries[0].createdAt);
+  }, [category, galleryMode, visible, limit]);
 
   const createOrRename = useCallback(() => {
     const clean = name.trim();
     if (!clean) return;
     if (modal?.mode === 'create') {
-      setEntries(old => [...old, { id: `${Date.now()}-${Math.random()}`, name: clean, kind: 'folder', category: 'files', mimeType: 'inode/directory', size: 0, parentId: currentFolder, createdAt: Date.now() }]);
+      setEntries(old => [...old, { id: `${Date.now()}-${Math.random()}`, name: clean, kind: 'folder', category: category === 'all' ? 'files' : category, mimeType: 'inode/directory', size: 0, parentId: currentFolder, createdAt: Date.now() }]);
     } else if (modal?.id) setEntries(old => old.map(e => e.id === modal.id ? { ...e, name: clean } : e));
     setModal(null); setName('');
   }, [name, modal, currentFolder]);
@@ -144,22 +194,27 @@ export function Storage() {
 
   async function pickFiles() {
     try {
-      const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: '*/*' });
+      const pickerType = category === 'gallery' ? 'image/*' : category === 'videos' ? 'video/*' : category === 'music' ? 'audio/*' : category === 'files' ? ['application/*', 'text/*'] : '*/*';
+      const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: pickerType });
       if (result.canceled) return;
       const added: Entry[] = await Promise.all(result.assets.map(async f => {
         const id = `${Date.now()}-${Math.random()}-${f.name}`;
         const mimeType = f.mimeType || 'application/octet-stream';
         return { id, name: f.name, kind: 'file' as const, category: categoryFor(mimeType), mimeType, size: f.size || 0, parentId: currentFolder, createdAt: Date.now(), uri: await persistPickedFile(f, id) };
       }));
-      setEntries(old => [...old, ...added]);
-      Alert.alert('Added to this device', `${added.length} file(s) copied into PattuVault local storage. Telegram cloud upload will be enabled after TDLib integration.`);
+      const scoped = category === 'all' ? added : added.filter((file) => file.category === category);
+      if (scoped.length) setEntries(old => [...old, ...scoped]);
+      if (scoped.length !== added.length) Alert.alert('Some files were skipped', 'Only files matching the selected section were added.');
+      else if (scoped.length) Alert.alert('Added to this device', `${scoped.length} file(s) copied into PattuVault local storage.`);
     } catch (error) { Alert.alert('File selection failed', error instanceof Error ? error.message : 'Please try again.'); }
   }
 
+  const mediaEntries = useMemo(() => visible.filter((entry) =>
+    entry.kind === 'file' && (entry.category === 'gallery' || entry.category === 'videos') && !!entry.uri), [visible]);
   const openItem = useCallback(async (item: Entry) => {
     if (item.kind === 'folder') { setFolderPath(old => [...old, { id: item.id, name: item.name }]); setQuery(''); return; }
     if (!item.uri) { Alert.alert(item.name, 'The local file is unavailable. Select it again to import it.'); return; }
-    if (item.category === 'gallery' && item.mimeType.startsWith('image/')) { setPreview(item); return; }
+    if (item.category === 'gallery' || item.category === 'videos') { setPreview(item); return; }
     try {
       const available = await Sharing.isAvailableAsync();
       if (available) await Sharing.shareAsync(item.uri, { mimeType: item.mimeType, dialogTitle: `Open ${item.name}` });
@@ -188,21 +243,29 @@ export function Storage() {
     { text: 'Delete', style: 'destructive', onPress: () => deleteEntry(item) },
     { text: 'Cancel', style: 'cancel' },
   ]), [openItem, deleteEntry]);
+  const previewIndex = preview ? mediaEntries.findIndex((entry) => entry.id === preview.id) : -1;
+  const showPreviewAt = (index: number) => {
+    if (index >= 0 && index < mediaEntries.length) setPreview(mediaEntries[index]);
+  };
+  const tileWidth = (gridWidth || (windowWidth - 40 - 14)) / gridColumns;
+  const gridItems = (items: Entry[]) => items.map((item) => (
+    <StorageTile key={item.id} item={item} width={tileWidth} onOpen={openItem} onActions={itemActions} />
+  ));
 
   return (
-    <Page title="Storage" subtitle="Your personal file manager · Telegram cloud integration in progress" accent={A}>
+    <Page title="My storage" subtitle="Your photos and files, organized in folders" accent={A}>
       <Card pad={14} r={22} style={{ marginTop: 14 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <View style={{ width: 46, height: 46, borderRadius: 15, backgroundColor: '#E9F1FF', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="cloud-outline" size={25} color={A} /></View>
-          <View style={{ flex: 1 }}><T v="h3">Unified Storage</T><T v="small">Local files now · Personal Telegram cloud next</T></View>
-          <View style={{ backgroundColor: '#FFF4DF', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10 }}><T v="cap" c="#A66A08">LOCAL</T></View>
+          <View style={{ flex: 1 }}><T v="h3">Private storage</T><T v="small">Files you choose are kept on this device</T></View>
+          <View style={{ backgroundColor: '#EAF8F0', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10 }}><T v="cap" c={colors.success}>LOCAL</T></View>
         </View>
       </Card>
 
       <View style={{ marginTop: 20, flexDirection: 'row', flexWrap: 'wrap', gap: 11 }}>
         {CATEGORIES.map(c => {
           const active = category === c.key;
-          return <Pressable key={c.key} onPress={() => { setCategory(active ? 'all' : c.key); setFolderPath([]); }} style={{ width: '48%', flexGrow: 1, minWidth: '45%' }}>
+          return <Pressable key={c.key} onPress={() => { setCategory(active ? 'all' : c.key); setFolderPath([]); setGalleryMode('photos'); setQuery(''); }} style={{ width: '48%', flexGrow: 1, minWidth: '45%' }}>
             <View style={[{ minHeight: 118, borderRadius: 22, padding: 15, backgroundColor: '#fff', borderWidth: 1.5, borderColor: active ? c.tint : colors.line }, shadow(0.06, 14, 5)]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <View style={{ width: 43, height: 43, borderRadius: 14, backgroundColor: `${c.tint}18`, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={c.icon} size={23} color={c.tint} /></View>
@@ -214,8 +277,16 @@ export function Storage() {
         })}
       </View>
 
+      {category === 'gallery' && <View style={{ flexDirection: 'row', alignSelf: 'flex-start', marginTop: 14, padding: 4, borderRadius: 18, backgroundColor: '#EEF0F5' }}>
+        {(['photos', 'albums'] as const).map((mode) => (
+          <Pressable key={mode} onPress={() => setGalleryMode(mode)} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 15, backgroundColor: galleryMode === mode ? '#fff' : 'transparent' }}>
+            <T v="cap" c={galleryMode === mode ? A : colors.ink2}>{mode === 'photos' ? 'Photos' : 'Albums'}</T>
+          </Pressable>
+        ))}
+      </View>}
+
       <View style={{ marginTop: 22, marginBottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <View><T v="h2">{category === 'all' ? 'My files' : CATEGORIES.find(c => c.key === category)?.title}</T><T v="small">{folderPath.length ? folderPath.map(p => p.name).join('  /  ') : 'All folders and files'}</T></View>
+        <View><T v="h2">{category === 'all' ? 'My files' : category === 'gallery' && galleryMode === 'albums' ? 'Albums' : CATEGORIES.find(c => c.key === category)?.title}</T><T v="small">{folderPath.length ? folderPath.map(p => p.name).join('  /  ') : category === 'gallery' ? (galleryMode === 'albums' ? 'Your photo folders' : 'Folders and photos on this device') : 'All folders and files'}</T></View>
         {folderPath.length > 0 ? <Button title="Back" small variant="soft" accent={A} icon="arrow-up" onPress={() => setFolderPath(old => old.slice(0, -1))} /> : null}
       </View>
 
@@ -231,12 +302,22 @@ export function Storage() {
         <View style={{ flex: 1 }}><Button title="Import files" icon="cloud-upload-outline" accent={A} onPress={pickFiles} /></View>
       </View>
 
-      {(category === 'gallery' || category === 'videos' || category === 'all') && <View style={{ marginBottom: 8 }}><T v="cap" c={colors.muted}>Pinch to zoom · {gridColumns} columns · 1–10</T></View>}
+      {(category === 'gallery' || category === 'videos' || category === 'all') && <View style={{ marginBottom: 8 }}><T v="cap" c={colors.muted}>Pinch to resize · {gridColumns} columns</T></View>}
       <Card pad={7} r={22}>
-        {!hydrated ? <View style={{ padding: 24, alignItems: 'center' }}><T v="small">Loading your local file index…</T></View> : visible.length === 0 ? <View style={{ alignItems: 'center', paddingVertical: 28, paddingHorizontal: 12 }}><Ionicons name="folder-open-outline" size={36} color={colors.muted} /><T v="h3" style={{ marginTop: 10 }}>Nothing here yet</T><T v="small" style={{ textAlign: 'center', marginTop: 4 }}>Create a folder or import files from your device.</T></View> : (category === 'gallery' || category === 'videos' || category === 'all') ? <View onLayout={event => setGridWidth(event.nativeEvent.layout.width)} onTouchStart={handleGridTouchStart} onTouchMove={handleGridTouchMove} onTouchEnd={handleGridTouchEnd} onTouchCancel={handleGridTouchEnd} style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>{visible.slice(0, limit).map(item => <StorageTile key={item.id} item={item} width={(gridWidth || (windowWidth - 40 - 14)) / gridColumns} onOpen={openItem} onActions={itemActions} />)}</View> : visible.slice(0, limit).map((item, index, arr) => <StorageRow key={item.id} item={item} last={index === arr.length - 1} onOpen={openItem} onActions={itemActions} />)}
+        {!hydrated ? <View style={{ padding: 24, alignItems: 'center' }}><T v="small">Loading your local file index…</T></View> : visible.length === 0 ? <View style={{ alignItems: 'center', paddingVertical: 28, paddingHorizontal: 12 }}><Ionicons name="folder-open-outline" size={36} color={colors.muted} /><T v="h3" style={{ marginTop: 10 }}>{category === 'gallery' && galleryMode === 'albums' ? 'No albums yet' : 'Nothing here yet'}</T><T v="small" style={{ textAlign: 'center', marginTop: 4 }}>{category === 'gallery' && galleryMode === 'albums' ? 'Create a folder in Photos to make an album.' : 'Create a folder or import files from your device.'}</T></View> : category === 'gallery' ? (
+          <View onLayout={(event) => setGridWidth(event.nativeEvent.layout.width)} onTouchStart={handleGridTouchStart} onTouchMove={handleGridTouchMove} onTouchEnd={handleGridTouchEnd} onTouchCancel={handleGridTouchEnd} style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+            {gridItems(visible.slice(0, limit).filter((item) => item.kind === 'folder'))}
+            {galleryMode === 'photos' && photoGroups.map((group) => (
+              <React.Fragment key={group.label}>
+                <View style={{ width: '100%', paddingHorizontal: 4, paddingTop: 8, paddingBottom: 5 }}><T v="h3">{group.label}</T></View>
+                {gridItems(group.entries)}
+              </React.Fragment>
+            ))}
+          </View>
+        ) : (category === 'videos' || category === 'all') ? <View onLayout={event => setGridWidth(event.nativeEvent.layout.width)} onTouchStart={handleGridTouchStart} onTouchMove={handleGridTouchMove} onTouchEnd={handleGridTouchEnd} onTouchCancel={handleGridTouchEnd} style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>{gridItems(visible.slice(0, limit))}</View> : visible.slice(0, limit).map((item, index, arr) => <StorageRow key={item.id} item={item} last={index === arr.length - 1} onOpen={openItem} onActions={itemActions} />)}
         {visible.length > limit ? <View style={{ padding: 10 }}><Button title={`Load more (${visible.length - limit} remaining)`} variant="soft" accent={A} onPress={() => setLimit(v => v + 50)} /></View> : null}
       </Card>
-      <View style={{ marginTop: 12, marginBottom: 8 }}><T v="cap" c={colors.muted}>Files are stored locally on this device. Telegram cloud sync is not active until the TDLib Android backend is built and connected.</T></View>
+      <View style={{ marginTop: 12, marginBottom: 8 }}><T v="cap" c={colors.muted}>Photos and files remain on this device. Telegram cloud sync is not connected to this local file manager.</T></View>
 
       <Modal visible={!!modal} transparent animationType="fade" onRequestClose={() => setModal(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(15,20,35,0.35)', justifyContent: 'center', padding: 22 }}>
@@ -249,10 +330,19 @@ export function Storage() {
       </Modal>
 
       <Modal visible={!!preview} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
-        <View style={{ flex: 1, backgroundColor: '#080B12', justifyContent: 'center', padding: 16 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 12 }}><T v="h3" c="#fff" numberOfLines={1}>{preview?.name ?? 'Preview'}</T><IconButton icon="close" onPress={() => setPreview(null)} /></View>
-          {preview?.uri ? <Image source={{ uri: preview.uri }} resizeMode="contain" style={{ width: '100%', height: '78%' }} /> : null}
-          <T v="cap" c="#D4D8E2" style={{ textAlign: 'center', marginTop: 12 }}>{preview ? `${formatSize(preview.size)} · Stored on this device` : ''}</T>
+        <View style={{ flex: 1, backgroundColor: '#080B12', padding: 16, justifyContent: 'center' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 12 }}>
+            <View style={{ flex: 1 }}><T v="h3" c="#fff" numberOfLines={1}>{preview?.name ?? 'Preview'}</T><T v="cap" c="#D4D8E2">{preview ? `${formatSize(preview.size)} · ${previewIndex + 1} of ${mediaEntries.length}` : ''}</T></View>
+            {preview?.uri ? <IconButton icon="share-outline" color="#fff" onPress={() => { if (preview.uri) void Sharing.shareAsync(preview.uri, { mimeType: preview.mimeType, dialogTitle: `Share ${preview.name}` }); }} /> : null}
+            <IconButton icon="close" color="#fff" onPress={() => setPreview(null)} />
+          </View>
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            {mediaEntries.length > 1 && <IconButton icon="chevron-back" color="#fff" onPress={() => showPreviewAt(previewIndex - 1)} />}
+            <View style={{ flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+              {preview?.uri && preview.category === 'videos' ? <VideoPreview key={preview.id} uri={preview.uri} /> : preview?.uri ? <Image source={{ uri: preview.uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }} /> : <T v="small" c="#fff">This file is unavailable.</T>}
+            </View>
+            {mediaEntries.length > 1 && <IconButton icon="chevron-forward" color="#fff" onPress={() => showPreviewAt(previewIndex + 1)} />}
+          </View>
         </View>
       </Modal>
     </Page>

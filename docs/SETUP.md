@@ -35,6 +35,18 @@ npm i -g eas-cli
 eas build -p android --profile preview     # installable APK
 ```
 
+## Telegram sign-in (Android)
+
+Telegram authentication uses the official TDLib JSON-Java bridge and ARM64 JNI library already included under `android/app/src/main`. Telegram API ID and API hash are required **before** the phone-number verification request; the app cannot safely perform phone/OTP authentication first and add these credentials afterward. Obtain your own API credentials from Telegram's developer portal. Do not commit them or send them in chat.
+
+The app encrypts the credentials and generated TDLib database key with Android Keystore-backed storage. The library currently ships for `arm64-v8a` only. Google remains an alternative sign-in option. Telegram API authentication is not yet a replacement for the device-local Storage browser.
+
+The local media preview uses Expo Video (`expo-video`); installing or updating dependencies requires rebuilding the Android development client/APK.
+
+## Release update source
+
+The Settings profile includes a GitHub Releases check. Configure the `owner` and `repo` constants in `src/services/updates.ts` before expecting it to check a release. When either value is empty, the app truthfully reports **Update source not configured**. The app does not download, validate or silently install APKs; Android's package installer requires an explicit user handoff.
+
 ## First-run checklist on a real phone
 - Sign in with Google → enable all requested permissions (Drive and app data).
 - Add a second Google account in Storage; check combined storage ring.
