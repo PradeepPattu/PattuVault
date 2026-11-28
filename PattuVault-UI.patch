@@ -1,0 +1,31 @@
+--- a/src/screens/Storage.tsx
++++ b/src/screens/Storage.tsx
+@@ -16,7 +16,7 @@
+ type FileCategory = Exclude<Category, 'all'>;
+ type Entry = { id: string; name: string; kind: 'folder' | 'file'; category: FileCategory; mimeType: string; size: number; parentId: string | null; createdAt: number; uri?: string };
+ const CATEGORIES: { key: FileCategory; title: string; subtitle: string; icon: keyof typeof Ionicons.glyphMap; tint: string }[] = [
+-  { key: 'gallery', title: 'Gallery', subtitle: 'Photos & images', icon: 'images-outline', tint: '#16A36A' },
++  { key: 'gallery', title: 'Photos', subtitle: 'Photos & images', icon: 'images-outline', tint: '#16A36A' },
+   { key: 'videos', title: 'Videos', subtitle: 'Movies & clips', icon: 'videocam-outline', tint: '#E45B78' },
+   { key: 'files', title: 'Files', subtitle: 'PDF, docs & more', icon: 'document-text-outline', tint: '#477CE5' },
+   { key: 'music', title: 'Music', subtitle: 'Audio & songs', icon: 'musical-notes-outline', tint: '#A06AE8' },
+@@ -232,8 +232,18 @@
+   return <Card pad={compact ? 13 : 16} r={22} style={{ marginTop: compact ? 0 : 12 }}>
+     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+       <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: '#E9F1FF', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={23} color={A} /></View>
+-      <View style={{ flex: 1 }}><T v="h3">Unified Storage</T><T v="small">Gallery · Videos · Files · Music</T></View>
++      <View style={{ flex: 1 }}><T v="h3">Unified Storage</T><T v="small">Photos · Videos · Files · Music</T></View>
+       <Button title="Open" small variant="soft" accent={A} onPress={open} />
++    </View>
++    <View style={{ marginTop: 14 }}>
++      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
++        <T v="small">Capacity preview</T>
++        <T v="small" c={A}>100 TB · sample</T>
++      </View>
++      <View style={{ height: 7, borderRadius: 8, backgroundColor: '#E9F1FF', overflow: 'hidden', marginTop: 7 }}>
++        <View style={{ width: '8%', height: '100%', borderRadius: 8, backgroundColor: A }} />
++      </View>
++      <T v="small" style={{ marginTop: 6 }}>Illustrative capacity only; actual storage depends on your connected storage.</T>
+     </View>
+   </Card>;
+ }

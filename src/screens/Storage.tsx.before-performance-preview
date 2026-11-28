@@ -1,0 +1,177 @@
+﻿import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import React, { useMemo, useState } from 'react';
+import { Alert, Modal, Pressable, TextInput, View } from 'react-native';
+import { accents, colors, shadow } from '../theme';
+import { Page } from '../ui/Chrome';
+import { Button, Card, Field, IconButton, T } from '../ui/kit';
+
+const A = accents.storage;
+type Category = 'all' | 'gallery' | 'videos' | 'files' | 'music';
+type Entry = { id: string; name: string; kind: 'folder' | 'file'; category: Exclude<Category, 'all'>; mimeType: string; size: number; parentId: string | null; createdAt: number };
+const CATEGORIES: { key: Category; title: string; subtitle: string; icon: keyof typeof Ionicons.glyphMap; tint: string }[] = [
+  { key: 'gallery', title: 'Gallery', subtitle: 'Photos & images', icon: 'images-outline', tint: '#16A36A' },
+  { key: 'videos', title: 'Videos', subtitle: 'Movies & clips', icon: 'videocam-outline', tint: '#E45B78' },
+  { key: 'files', title: 'Files', subtitle: 'PDF, docs & more', icon: 'document-text-outline', tint: '#477CE5' },
+  { key: 'music', title: 'Music', subtitle: 'Audio & songs', icon: 'musical-notes-outline', tint: '#A06AE8' },
+];
+const formatSize = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+const categoryFor = (mime: string): Exclude<Category, 'all'> => mime.startsWith('image/') ? 'gallery' : mime.startsWith('video/') ? 'videos' : mime.startsWith('audio/') ? 'music' : 'files';
+
+export function Storage() {
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [category, setCategory] = useState<Category>('all');
+  const [folderPath, setFolderPath] = useState<{ id: string; name: string }[]>([]);
+  const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'folder' | 'file'>('all');
+  const [sort, setSort] = useState<'name' | 'newest' | 'size'>('name');
+  const [modal, setModal] = useState<{ mode: 'create' | 'rename'; id?: string } | null>(null);
+  const [name, setName] = useState('');
+  const currentFolder = folderPath[folderPath.length - 1]?.id ?? null;
+
+  const counts = useMemo(() => ({
+    all: entries.filter(e => e.kind === 'file').length,
+    gallery: entries.filter(e => e.kind === 'file' && e.category === 'gallery').length,
+    videos: entries.filter(e => e.kind === 'file' && e.category === 'videos').length,
+    files: entries.filter(e => e.kind === 'file' && e.category === 'files').length,
+    music: entries.filter(e => e.kind === 'file' && e.category === 'music').length,
+  }), [entries]);
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = entries.filter(e => e.parentId === currentFolder && (category === 'all' || e.kind === 'folder' || e.category === category) && (typeFilter === 'all' || e.kind === typeFilter) && (!q || e.name.toLowerCase().includes(q)));
+    return list.sort((a, b) => sort === 'newest' ? b.createdAt - a.createdAt : sort === 'size' ? b.size - a.size : Number(b.kind === 'folder') - Number(a.kind === 'folder') || a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+  }, [entries, currentFolder, category, query, typeFilter, sort]);
+
+  function createOrRename() {
+    const clean = name.trim();
+    if (!clean) return;
+    if (modal?.mode === 'create') {
+      setEntries(old => [...old, { id: `${Date.now()}-${Math.random()}`, name: clean, kind: 'folder', category: 'files', mimeType: 'inode/directory', size: 0, parentId: currentFolder, createdAt: Date.now() }]);
+    } else if (modal?.id) {
+      setEntries(old => old.map(e => e.id === modal.id ? { ...e, name: clean } : e));
+    }
+    setModal(null); setName('');
+  }
+  async function pickFiles() {
+    const result = await DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: '*/*' });
+    if (result.canceled) return;
+    const added: Entry[] = result.assets.map(f => ({ id: `${Date.now()}-${Math.random()}-${f.name}`, name: f.name, kind: 'file', category: categoryFor(f.mimeType || 'application/octet-stream'), mimeType: f.mimeType || 'application/octet-stream', size: f.size || 0, parentId: currentFolder, createdAt: Date.now() }));
+    setEntries(old => [...old, ...added]);
+    Alert.alert('UI preview only', `${added.length} file(s) selected. Telegram upload will be connected in the backend phase; these entries are not uploaded or permanently saved yet.`);
+  }
+  function deleteEntry(item: Entry) {
+    Alert.alert('Delete item?', `Delete â€œ${item.name}â€ from this temporary UI preview?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => setEntries(old => old.filter(e => e.id !== item.id && e.parentId !== item.id)) },
+    ]);
+  }
+  function openItem(item: Entry) {
+    if (item.kind === 'folder') { setFolderPath(old => [...old, { id: item.id, name: item.name }]); setQuery(''); return; }
+    Alert.alert(item.name, `${item.mimeType}\n${formatSize(item.size)}\n\nTelegram preview/download will be connected in the backend phase.`);
+  }
+  function itemActions(item: Entry) {
+    Alert.alert(item.name, 'Choose an action', [
+      { text: 'Open', onPress: () => openItem(item) },
+      { text: 'Rename', onPress: () => { setName(item.name); setModal({ mode: 'rename', id: item.id }); } },
+      { text: 'Delete', style: 'destructive', onPress: () => deleteEntry(item) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
+
+  return (
+    <Page title="Storage" subtitle="Your personal file manager Â· Telegram backend setup next" accent={A}>
+      <Card pad={14} r={22} style={{ marginTop: 14 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ width: 46, height: 46, borderRadius: 15, backgroundColor: '#E9F1FF', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="cloud-outline" size={25} color={A} /></View>
+          <View style={{ flex: 1 }}><T v="h3">Unified Storage</T><T v="small">One file manager Â· Personal Telegram storage</T></View>
+          <View style={{ backgroundColor: '#FFF4DF', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10 }}><T v="cap" c="#A66A08">UI PREVIEW</T></View>
+        </View>
+      </Card>
+
+      <View style={{ marginTop: 20, flexDirection: 'row', flexWrap: 'wrap', gap: 11 }}>
+        {CATEGORIES.map(c => {
+          const active = category === c.key;
+          return <Pressable key={c.key} onPress={() => { setCategory(active ? 'all' : c.key); setFolderPath([]); }} style={{ width: '48%', flexGrow: 1, minWidth: '45%' }}>
+            <View style={[{ minHeight: 118, borderRadius: 22, padding: 15, backgroundColor: '#fff', borderWidth: 1.5, borderColor: active ? c.tint : colors.line }, shadow(0.06, 14, 5)]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ width: 43, height: 43, borderRadius: 14, backgroundColor: `${c.tint}18`, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={c.icon} size={23} color={c.tint} /></View>
+                <T v="h2" c={colors.ink}>{counts[c.key]}</T>
+              </View>
+              <T v="h3" style={{ marginTop: 12 }}>{c.title}</T><T v="cap" style={{ marginTop: 2 }}>{c.subtitle}</T>
+            </View>
+          </Pressable>;
+        })}
+      </View>
+
+      <View style={{ marginTop: 22, marginBottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <View><T v="h2">{category === 'all' ? 'My files' : CATEGORIES.find(c => c.key === category)?.title}</T><T v="small">{folderPath.length ? folderPath.map(p => p.name).join('  /  ') : 'All folders and files'}</T></View>
+        {folderPath.length > 0 ? <Button title="Back" small variant="soft" accent={A} icon="arrow-up" onPress={() => setFolderPath(old => old.slice(0, -1))} /> : null}
+      </View>
+
+      <Field value={query} onChangeText={setQuery} placeholder="Search files and folders" accent={A} style={{ marginBottom: 10 }} autoCapitalize="none" right={<Ionicons name="search-outline" size={19} color={colors.muted} />} />
+      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+        {(['all', 'folder', 'file'] as const).map(v => <Pressable key={v} onPress={() => setTypeFilter(v)} style={{ paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, backgroundColor: typeFilter === v ? A : '#EEF0F5' }}><T v="cap" c={typeFilter === v ? '#fff' : colors.ink2}>{v === 'all' ? 'All types' : v === 'folder' ? 'Folders' : 'Files'}</T></Pressable>)}
+        <View style={{ flex: 1 }} />
+        <Pressable onPress={() => setSort(old => old === 'name' ? 'newest' : old === 'newest' ? 'size' : 'name')} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, borderRadius: 18, backgroundColor: '#EEF0F5' }}><Ionicons name="swap-vertical" size={15} color={colors.ink2} /><T v="cap">{sort === 'name' ? 'Name' : sort === 'newest' ? 'Newest' : 'Size'}</T></Pressable>
+      </View>
+
+      <View style={{ flexDirection: 'row', gap: 9, marginBottom: 13 }}>
+        <View style={{ flex: 1 }}><Button title="New folder" icon="folder-outline" variant="soft" accent={A} onPress={() => { setName(''); setModal({ mode: 'create' }); }} /></View>
+        <View style={{ flex: 1 }}><Button title="Upload" icon="cloud-upload-outline" accent={A} onPress={pickFiles} /></View>
+      </View>
+
+      <Card pad={7} r={22}>
+        {visible.length === 0 ? <View style={{ alignItems: 'center', paddingVertical: 28, paddingHorizontal: 12 }}><Ionicons name="folder-open-outline" size={36} color={colors.muted} /><T v="h3" style={{ marginTop: 10 }}>Nothing here yet</T><T v="small" style={{ textAlign: 'center', marginTop: 4 }}>Create a folder or select files. Telegram upload and permanent storage will be enabled in the next backend phase.</T></View> : visible.map((item, index) => (
+          <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 9, paddingVertical: 12, borderBottomWidth: index === visible.length - 1 ? 0 : 1, borderBottomColor: colors.line }}>
+            <Pressable onPress={() => openItem(item)} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11 }}>
+              <View style={{ width: 43, height: 43, borderRadius: 14, backgroundColor: item.kind === 'folder' ? '#EAF1FF' : '#F1F0FA', alignItems: 'center', justifyContent: 'center' }}><Ionicons name={item.kind === 'folder' ? 'folder' : item.category === 'gallery' ? 'image-outline' : item.category === 'videos' ? 'videocam-outline' : item.category === 'music' ? 'musical-notes-outline' : 'document-text-outline'} size={22} color={item.kind === 'folder' ? '#477CE5' : A} /></View>
+              <View style={{ flex: 1 }}><T v="h3" numberOfLines={1}>{item.name}</T><T v="cap">{item.kind === 'folder' ? 'Folder' : `${formatSize(item.size)} Â· ${item.category}`}</T></View>
+            </Pressable>
+            <IconButton icon="ellipsis-vertical" size={18} onPress={() => itemActions(item)} />
+          </View>
+        ))}
+      </Card>
+      <View style={{ marginTop: 12, marginBottom: 8 }}><T v="cap" c={colors.muted}>UI PREVIEW ONLY Â· Items are temporary and are not uploaded or saved. Telegram TDLib integration comes next.</T></View>
+
+      <Modal visible={!!modal} transparent animationType="fade" onRequestClose={() => setModal(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,20,35,0.35)', justifyContent: 'center', padding: 22 }}>
+          <View style={{ backgroundColor: '#fff', borderRadius: 24, padding: 20 }}>
+            <T v="h2">{modal?.mode === 'create' ? 'Create folder' : 'Rename item'}</T>
+            <Field label="Name" value={name} onChangeText={setName} placeholder="Enter name" accent={A} autoFocus />
+            <View style={{ flexDirection: 'row', gap: 9 }}><View style={{ flex: 1 }}><Button title="Cancel" variant="soft" accent={A} onPress={() => setModal(null)} /></View><View style={{ flex: 1 }}><Button title={modal?.mode === 'create' ? 'Create' : 'Save'} accent={A} disabled={!name.trim()} onPress={createOrRename} /></View></View>
+          </View>
+        </View>
+      </Modal>
+    </Page>
+  );
+}
+
+/**
+ * Compatibility helpers retained for existing Home and Settings imports.
+ * These no longer expose or manage Google Drive accounts.
+ */
+export const accountColor = (_accounts: unknown[], id: string): string => {
+  const palette = ['#0A84FF', '#6D5EF6', '#12B76A', '#FF8A00', '#F43F75', '#00B8D9'];
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  return palette[Math.abs(hash) % palette.length];
+};
+
+export function VolumeCard({ onAdd, onManage, compact }: { onAdd?: () => void; onManage?: () => void; compact?: boolean }) {
+  const open = onManage ?? onAdd ?? (() => {});
+  return (
+    <Card pad={compact ? 13 : 16} r={22} style={{ marginTop: compact ? 0 : 12 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={{ width: 42, height: 42, borderRadius: 14, backgroundColor: '#E9F1FF', alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="folder-open-outline" size={23} color={A} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <T v="h3">Unified Storage</T>
+          <T v="small">Gallery · Videos · Files · Music</T>
+        </View>
+        <Button title="Open" small variant="soft" accent={A} onPress={open} />
+      </View>
+    </Card>
+  );
+}
+

@@ -1,0 +1,415 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Sharing from 'expo-sharing';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Image, Linking, Modal, Pressable, View } from 'react-native';
+import { bytes, dateStr } from '../lib/format';
+import { DriveError, DriveItem, createFolder, downloadToCache, isQuotaError, listFolder, renameItem, trashItem, uploadFile } from '../services/drive';
+import { ReauthError, googleConfigured, signInWithGoogle } from '../services/google';
+import { withoutLock } from '../services/security';
+import { useDrive } from '../state/drive';
+import { useApp } from '../state/store';
+import { useUI } from '../state/ui';
+import { accents, colors, shadow, withAlpha } from '../theme';
+import { DriveAccount } from '../types';
+import { Page } from '../ui/Chrome';
+import { Sheet } from '../ui/Sheet';
+import { Bar, Button, Card, EmptyState, Field, IconBadge, IconButton, IconName, Ring, Row, SectionTitle, T } from '../ui/kit';
+
+const A = accents.storage;
+export const ACCOUNT_COLORS = ['#0A84FF', '#6D5EF6', '#12B76A', '#FF8A00', '#F43F75', '#00B8D9'];
+export const accountColor = (accounts: DriveAccount[], id: string) => ACCOUNT_COLORS[Math.max(0, accounts.findIndex((a) => a.id === id)) % ACCOUNT_COLORS.length];
+
+function fileVisual(it: DriveItem): { icon: IconName; color: string } {
+  const m = it.mimeType;
+  if (it.isFolder) return { icon: 'folder', color: '#0A84FF' };
+  if (m.startsWith('image/')) return { icon: 'image', color: '#12B76A' };
+  if (m.startsWith('video/')) return { icon: 'videocam', color: '#F43F75' };
+  if (m.startsWith('audio/')) return { icon: 'musical-notes', color: '#FF8A00' };
+  if (m === 'application/pdf') return { icon: 'document-text', color: '#FF3B30' };
+  if (m.includes('spreadsheet') || m.includes('excel') || m === 'text/csv') return { icon: 'grid', color: '#12B76A' };
+  if (m.includes('presentation') || m.includes('powerpoint')) return { icon: 'easel', color: '#FF8A00' };
+  if (m.includes('word') || m.includes('document') || m.startsWith('text/')) return { icon: 'document', color: '#0A84FF' };
+  if (m.includes('zip') || m.includes('compressed') || m.includes('tar')) return { icon: 'archive', color: '#8E99A8' };
+  return { icon: 'document-outline', color: '#8E99A8' };
+}
+
+interface Crumb { accountId: string; id: string; name: string }
+type Prompt = { kind: 'folder' } | { kind: 'rename'; item: DriveItem } | null;
+
+export function Storage() {
+  const { accounts, upsertAccount, removeAccount } = useApp();
+  const { quotas, refresh, loading: quotaLoading } = useDrive();
+  const toast = useUI((s) => s.showToast);
+
+  const [path, setPath] = useState<Crumb[]>([]);
+  const [items, setItems] = useState<DriveItem[]>([]);
+  const [tokens, setTokens] = useState<Record<string, string | undefined>>({});
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [selected, setSelected] = useState<DriveItem | null>(null);
+  const [prompt, setPrompt] = useState<Prompt>(null);
+  const [promptText, setPromptText] = useState('');
+  const [preview, setPreview] = useState<{ uri: string; name: string } | null>(null);
+  const [transfer, setTransfer] = useState<{ label: string; progress: number } | null>(null);
+  const [uploadSheet, setUploadSheet] = useState<DocumentPicker.DocumentPickerAsset[] | null>(null);
+  const [manageAccounts, setManageAccounts] = useState(false);
+  const reqId = useRef(0);
+
+  useEffect(() => { const t = setTimeout(() => setDebounced(query), 350); return () => clearTimeout(t); }, [query]);
+
+  const load = useCallback(async (reset: boolean) => {
+    const id = ++reqId.current;
+    const crumb = path[path.length - 1];
+    const targets = crumb ? accounts.filter((a) => a.id === crumb.accountId) : accounts.filter((a) => !a.needsReauth);
+    const active = reset ? targets : targets.filter((a) => tokens[a.id]);
+    if (!active.length) return;
+    setLoading(true);
+    const nextTokens: Record<string, string | undefined> = reset ? {} : { ...tokens };
+    let collected: DriveItem[] = [];
+    await Promise.all(active.map(async (a) => {
+      try {
+        const r = await listFolder(a, { parentId: crumb?.id ?? 'root', query: debounced, pageToken: reset ? undefined : tokens[a.id] });
+        collected = collected.concat(r.items);
+        nextTokens[a.id] = r.nextPageToken;
+      } catch (e: any) {
+        nextTokens[a.id] = undefined;
+        if (e instanceof ReauthError) useApp.getState().markReauth(a.id, true);
+        else toast(`${a.email}: ${e.message}`, 'error');
+      }
+    }));
+    if (id !== reqId.current) return;
+    const merged = (reset ? collected : [...items, ...collected]);
+    merged.sort((x, y) => debounced ? (y.modifiedTime ?? '').localeCompare(x.modifiedTime ?? '') : Number(y.isFolder) - Number(x.isFolder) || x.name.localeCompare(y.name, undefined, { numeric: true, sensitivity: 'base' }));
+    setItems(merged); setTokens(nextTokens); setLoading(false);
+  }, [accounts, path, debounced, tokens, items, toast]);
+
+  useEffect(() => { load(true); }, [path, debounced, accounts.map((a) => a.id + a.needsReauth).join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { refresh(); }, [accounts.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hasMore = Object.values(tokens).some(Boolean);
+  const reauth = accounts.filter((a) => a.needsReauth);
+
+  async function addAccount() {
+    try {
+      const id = await signInWithGoogle();
+      if (!id) return;
+      const existed = accounts.some((a) => a.id === id.id);
+      upsertAccount({ id: id.id, email: id.email, name: id.name, picture: id.picture, primary: false });
+      toast(existed ? `${id.email} is already connected. In Google's picker choose "Use another account" to add a different Gmail.` : `${id.email} added to your unified storage.`, existed ? 'info' : 'ok');
+      refresh(useApp.getState().accounts);
+    } catch (e: any) { toast(e.message, 'error'); }
+  }
+
+  function confirmRemoveAccount(account: DriveAccount) {
+    Alert.alert(
+      'Disconnect Google account?',
+      `${account.email} will be removed from PattuVault. Files already stored in Google Drive will remain in that Google account.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Disconnect', style: 'destructive', onPress: async () => {
+          try {
+            await removeAccount(account.id);
+            toast(`${account.email} disconnected from PattuVault.`, 'ok');
+            await refresh(useApp.getState().accounts);
+          } catch (e: any) {
+            toast(e?.message || 'Could not disconnect this account.', 'error');
+          }
+        } },
+      ],
+    );
+  }
+
+  // ---- free space helpers ----
+  const free = (a: DriveAccount) => { const q = quotas[a.id]; return !q || q === 'error' ? 0 : q.limit ? q.limit - q.usage : Number.POSITIVE_INFINITY; };
+  // Unified pool: the login (primary) account is used first; when it is full, uploads overflow to the others in the order they were added.
+  const ordered = [...accounts.filter((a) => a.primary), ...accounts.filter((a) => !a.primary)].filter((a) => !a.needsReauth);
+  const bestAccount = (need: number) => ordered.find((a) => free(a) >= need);
+
+  async function pickFiles() {
+    const r = await withoutLock(() => DocumentPicker.getDocumentAsync({ multiple: true, copyToCacheDirectory: true, type: '*/*' }));
+    if (r.canceled) return;
+    if (path.length) runUpload(r.assets, accounts.find((a) => a.id === path[path.length - 1].accountId)!);
+    else setUploadSheet(r.assets);
+  }
+
+  async function runUpload(files: DocumentPicker.DocumentPickerAsset[], target: DriveAccount | 'auto') {
+    setUploadSheet(null);
+    setTransfer({ label: 'Checking free space…', progress: 0 });
+    await refresh(); // always decide with fresh quota numbers, not stale ones
+    const qs = useDrive.getState().quotas;
+    // Keep a local remaining-space ledger for this batch. Without this, several
+    // files could each appear to fit the same stale quota snapshot.
+    const remaining: Record<string, number> = Object.fromEntries(accounts.map((a) => {
+      const q = qs[a.id];
+      return [a.id, !q || q === 'error' ? 0 : q.limit ? Math.max(0, q.limit - q.usage) : Number.POSITIVE_INFINITY];
+    }));
+    const primaryFirst = [...accounts.filter((a) => a.primary), ...accounts.filter((a) => !a.primary)].filter((a) => !a.needsReauth);
+    const parent = path.length ? path[path.length - 1].id : 'root';
+    let done = 0;
+    for (const f of files) {
+      const size = f.size ?? 0;
+      // Re-evaluate after every successful upload so the batch never over-allocates
+      // a single account based on the same initial quota reading.
+      const candidates = target === 'auto' ? primaryFirst.filter((a) => (remaining[a.id] ?? 0) >= size) : [target];
+      if (!candidates.length) { toast(`No connected account has room for ${f.name}. Add another Google account.`, 'error'); continue; }
+      let placed: DriveAccount | null = null;
+      let failure = '';
+      for (const acc of candidates) {
+        if ((remaining[acc.id] ?? 0) < size) { failure = `${acc.email} does not have enough space for ${f.name}.`; break; }
+        const label = `${f.name} → ${acc.email}`;
+        setTransfer({ label, progress: 0 });
+        try {
+          await uploadFile(acc, { uri: f.uri, name: f.name, mimeType: f.mimeType, size: f.size }, parent, (p) => setTransfer({ label, progress: p }));
+          placed = acc;
+          remaining[acc.id] = Math.max(0, (remaining[acc.id] ?? 0) - size);
+          break;
+        } catch (e: any) {
+          failure = `${f.name}: ${e.message}`;
+          if (!isQuotaError(e)) break; // real error (network etc): stop.
+          remaining[acc.id] = 0; // server quota is authoritative if it differs from the quota snapshot.
+        }
+      }
+      if (placed) {
+        done++;
+        if (target === 'auto' && accounts.length > 1) toast(`${f.name} saved in ${placed.email}${placed.primary ? '' : ' (primary was full)'}.`, 'info');
+      } else toast(failure || `Could not upload ${f.name}.`, 'error');
+    }
+    setTransfer(null);
+    if (done) { if (done > 1 || accounts.length < 2) toast(done === 1 ? 'Uploaded.' : `${done} files uploaded.`); load(true); refresh(); }
+  }
+
+  async function download(item: DriveItem, mode: 'preview' | 'share') {
+    setSelected(null);
+    setTransfer({ label: `Downloading ${item.name}`, progress: 0 });
+    try {
+      const f = await downloadToCache(item, (p) => setTransfer({ label: `Downloading ${item.name}`, progress: p }));
+      setTransfer(null);
+      if (mode === 'preview') setPreview({ uri: f.uri, name: f.name });
+      else if (await Sharing.isAvailableAsync()) await withoutLock(() => Sharing.shareAsync(f.uri, { mimeType: f.mimeType, dialogTitle: f.name }));
+      else toast(`Saved in app cache: ${f.name}`, 'info');
+    } catch (e: any) { setTransfer(null); toast(e.message, 'error'); }
+  }
+
+  function confirmTrash(item: DriveItem) {
+    setSelected(null);
+    Alert.alert(`Move to Drive trash?`, `"${item.name}" will be moved to the trash of ${item.accountEmail}. You can restore it from Google Drive for 30 days.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Move to trash', style: 'destructive', onPress: async () => { try { await trashItem(item); setItems((l) => l.filter((x) => !(x.id === item.id && x.accountId === item.accountId))); refresh(); toast('Moved to trash.'); } catch (e: any) { toast(e.message, 'error'); } } },
+    ]);
+  }
+
+  async function submitPrompt() {
+    const text = promptText.trim();
+    if (!text || !prompt) return;
+    try {
+      if (prompt.kind === 'folder') {
+        const acc = path.length ? accounts.find((a) => a.id === path[path.length - 1].accountId)! : bestAccount(0) ?? accounts[0];
+        if (!path.length && accounts.length > 1) toast(`Folder created in ${acc.email}.`, 'info');
+        await createFolder(acc, text, path.length ? path[path.length - 1].id : 'root');
+      } else await renameItem(prompt.item, text);
+      setPrompt(null); setPromptText(''); load(true);
+    } catch (e: any) { toast(e.message, 'error'); }
+  }
+
+  const crumbs = path.length ? path.map((c) => c.name) : [];
+  const quotaComplete = accounts.length > 0 && accounts.every((a) => !!quotas[a.id] && quotas[a.id] !== 'error');
+  const totalUsed = useMemo(() => accounts.reduce((s, a) => { const q = quotas[a.id]; return s + (q && q !== 'error' ? q.usage : 0); }, 0), [quotas, accounts]);
+
+  const totalFree = useMemo(() => {
+    const qs = accounts.map((a) => quotas[a.id]);
+    if (!qs.length || qs.some((q) => !q || q === 'error' || !q.limit)) return null;
+    return qs.reduce((s, q: any) => s + (q.limit - q.usage), 0);
+  }, [quotas, accounts]);
+
+  return (
+    <Page title="File Manager" subtitle={`Unified · ${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'} · ${quotaComplete ? `${bytes(totalUsed)} used` : 'Quota data incomplete'}${totalFree != null ? ` · ${bytes(totalFree)} free` : ''}`} accent={A} onRefresh={() => { refresh(); load(true); }} refreshing={loading || quotaLoading}>
+      <VolumeCard onAdd={addAccount} onManage={() => setManageAccounts(true)} />
+
+      {reauth.map((a) => (
+        <Card key={a.id} tint="#FF3B30" pad={14} r={22} style={{ marginTop: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <IconBadge icon="warning" color={colors.danger} size={40} />
+            <View style={{ flex: 1 }}><T v="h3">Reconnect needed</T><T v="small" numberOfLines={1}>{a.email}</T></View>
+            <Button title="Reconnect" small accent={A} onPress={addAccount} />
+          </View>
+        </Card>
+      ))}
+
+      <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
+        <View style={{ flex: 1 }}><Field value={query} onChangeText={setQuery} placeholder="Search all accounts" accent={A} style={{ marginBottom: 0 }} autoCapitalize="none" right={query ? <Pressable hitSlop={10} onPress={() => setQuery('')}><Ionicons name="close-circle" size={20} color={colors.muted} /></Pressable> : <Ionicons name="search" size={20} color={colors.muted} />} /></View>
+      </View>
+      <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+        <View style={{ flex: 1 }}><Button title="Upload" icon="cloud-upload" accent={A} onPress={pickFiles} /></View>
+        <View style={{ flex: 1 }}><Button title="New folder" icon="folder-open-outline" variant="soft" accent={A} onPress={() => { setPromptText(''); setPrompt({ kind: 'folder' }); }} /></View>
+      </View>
+
+      {transfer && (
+        <Card pad={14} r={22} style={{ marginTop: 14 }}>
+          <T v="h3" numberOfLines={1}>{transfer.label}</T>
+          <View style={{ marginTop: 10 }}><Bar value={transfer.progress} color={A} /></View>
+          <T v="small" style={{ marginTop: 6 }}>{Math.round(transfer.progress * 100)}%</T>
+        </Card>
+      )}
+
+      <SectionTitle right={path.length ? <Pressable onPress={() => setPath(path.slice(0, -1))} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}><Ionicons name="arrow-up" size={16} color={A} /><T v="h3" c={A}>Back</T></Pressable> : undefined}>
+        {debounced ? `Results for “${debounced}”` : crumbs.length ? crumbs.join(' › ') : 'All files'}
+      </SectionTitle>
+
+      {items.length === 0 && !loading ? (
+        <Card><EmptyState icon={debounced ? 'search' : 'folder-open-outline'} accent={A} title={debounced ? 'No matches' : 'Nothing here yet'} text={debounced ? 'Try a different name.' : 'Upload files and they will appear here, from every connected account.'} /></Card>
+      ) : (
+        <Card pad={6}>
+          {items.map((it, i) => <FileRow key={it.accountId + it.id} item={it} last={i === items.length - 1} accounts={accounts}
+            onOpen={() => { if (it.isFolder) { setQuery(''); setPath([...path, { accountId: it.accountId, id: it.id, name: it.name }]); } else if (it.mimeType.startsWith('image/')) download(it, 'preview'); else setSelected(it); }}
+            onMore={() => setSelected(it)} />)}
+        </Card>
+      )}
+      {loading && <ActivityIndicator color={A} style={{ marginTop: 20 }} />}
+      {hasMore && !loading && <View style={{ marginTop: 14 }}><Button title="Load more" variant="soft" accent={A} onPress={() => load(false)} /></View>}
+
+      <Sheet visible={manageAccounts} onClose={() => setManageAccounts(false)} title="Google account management">
+        <View>
+          {accounts.length === 0 ? (
+            <EmptyState icon="logo-google" accent={A} title="No Google accounts" text="Connect a Google account to use Drive storage." />
+          ) : accounts.map((a, i) => {
+            const q = quotas[a.id];
+            const status = a.needsReauth ? 'Reconnect required' : q === 'error' ? 'Connected · quota unavailable' : q ? 'Connected · Drive permission active' : 'Connected · checking storage';
+            const quotaText = !q ? 'Storage details are loading' : q === 'error' ? 'Storage quota could not be loaded' : q.limit
+              ? `${bytes(q.usage)} used · ${bytes(Math.max(0, q.limit - q.usage))} free of ${bytes(q.limit)}`
+              : `${bytes(q.usage)} used · Google did not report a storage limit`;
+            return (
+              <View key={a.id} style={{ paddingVertical: 14, borderBottomWidth: i === accounts.length - 1 ? 0 : 1, borderColor: colors.line }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <IconBadge icon="logo-google" color={accountColor(accounts, a.id)} size={42} />
+                  <View style={{ flex: 1 }}>
+                    <T v="h3" numberOfLines={1}>{a.name || a.email}</T>
+                    <T v="small" numberOfLines={1}>{a.email}</T>
+                    <T v="cap" c={a.needsReauth ? colors.danger : colors.success} style={{ marginTop: 3 }}>{a.primary ? 'PRIMARY · ' : ''}{status}</T>
+                  </View>
+                </View>
+                <T v="small" style={{ marginTop: 10 }}>{quotaText}</T>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                  {a.needsReauth ? <View style={{ flex: 1 }}><Button title="Reconnect" small accent={A} onPress={() => { setManageAccounts(false); addAccount(); }} /></View> : null}
+                  <View style={{ flex: 1 }}><Button title="Refresh details" small variant="soft" accent={A} onPress={() => refresh(accounts)} /></View>
+                  <View style={{ flex: 1 }}><Button title="Disconnect" small variant="soft" accent={A} onPress={() => confirmRemoveAccount(a)} /></View>
+                </View>
+              </View>
+            );
+          })}
+          <View style={{ marginTop: 14 }}>
+            <T v="small">Drive permission is checked through Google sign-in and Drive API access. Quota details are shown per account; incomplete data is not counted as a confirmed combined total.</T>
+            {googleConfigured() ? <View style={{ marginTop: 12 }}><Button title="Add another Google account" icon="add-circle-outline" accent={A} onPress={() => { setManageAccounts(false); addAccount(); }} /></View> : null}
+          </View>
+        </View>
+      </Sheet>
+
+      {/* item actions */}
+      <Sheet visible={!!selected} onClose={() => setSelected(null)} title={selected?.name.length && selected.name.length > 26 ? selected.name.slice(0, 24) + '…' : selected?.name}>
+        {selected && (
+          <View>
+            <T v="small" style={{ marginBottom: 8 }}>{selected.isFolder ? 'Folder' : bytes(selected.size)} · {selected.modifiedTime ? dateStr(selected.modifiedTime) : ''} · {selected.accountEmail}</T>
+            {!selected.isFolder && <Row icon="download" color={A} title="Download / Save" sub="Save to your phone or open with another app" onPress={() => download(selected, 'share')} />}
+            {selected.mimeType.startsWith('image/') && <Row icon="eye" color={A} title="Preview" onPress={() => download(selected, 'preview')} />}
+            {selected.webViewLink && <Row icon="open-outline" color={A} title="Open in Google Drive" onPress={() => { setSelected(null); Linking.openURL(selected.webViewLink!); }} />}
+            <Row icon="create-outline" color={A} title="Rename" onPress={() => { setPromptText(selected.name); setPrompt({ kind: 'rename', item: selected }); setSelected(null); }} />
+            <Row icon="trash" danger title="Move to trash" last onPress={() => confirmTrash(selected)} />
+          </View>
+        )}
+      </Sheet>
+
+      <Sheet visible={!!prompt} onClose={() => setPrompt(null)} title={prompt?.kind === 'folder' ? 'New folder' : 'Rename'} footer={<Button title={prompt?.kind === 'folder' ? 'Create' : 'Save'} accent={A} onPress={submitPrompt} disabled={!promptText.trim()} />}>
+        <Field label="Name" value={promptText} onChangeText={setPromptText} accent={A} autoFocus placeholder="Name" />
+      </Sheet>
+
+      <Sheet visible={!!uploadSheet} onClose={() => setUploadSheet(null)} title="Upload to">
+        {uploadSheet && (
+          <View>
+            <T v="small" style={{ marginBottom: 10 }}>{uploadSheet.length} {uploadSheet.length === 1 ? 'file' : 'files'} selected · {bytes(uploadSheet.reduce((s, f) => s + (f.size ?? 0), 0))}</T>
+            <Row icon="sparkles" color={A} title="Automatic" sub="Primary account first, then the others when it is full" onPress={() => runUpload(uploadSheet, 'auto')} />
+            {accounts.map((a, i) => <Row key={a.id} icon="logo-google" color={accountColor(accounts, a.id)} title={a.email} sub={free(a) === Number.POSITIVE_INFINITY ? 'Unlimited space' : `${bytes(free(a))} free`} last={i === accounts.length - 1} onPress={() => runUpload(uploadSheet, a)} />)}
+          </View>
+        )}
+      </Sheet>
+
+      <Modal visible={!!preview} animationType="fade" onRequestClose={() => setPreview(null)} statusBarTranslucent>
+        <View style={{ flex: 1, backgroundColor: '#fff' }}>
+          {preview && <Image source={{ uri: preview.uri }} resizeMode="contain" style={{ flex: 1, marginTop: 90, marginBottom: 40 }} />}
+          <View style={{ position: 'absolute', top: 48, left: 20, right: 20, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <IconButton icon="close" onPress={() => setPreview(null)} />
+            <T v="h3" style={{ flex: 1 }} numberOfLines={1}>{preview?.name}</T>
+            <IconButton icon="share-outline" onPress={() => preview && withoutLock(() => Sharing.shareAsync(preview.uri))} />
+          </View>
+        </View>
+      </Modal>
+    </Page>
+  );
+}
+
+function FileRow({ item, last, accounts, onOpen, onMore }: { item: DriveItem; last: boolean; accounts: DriveAccount[]; onOpen: () => void; onMore: () => void }) {
+  const v = fileVisual(item);
+  const col = accountColor(accounts, item.accountId);
+  return (
+    <Pressable onPress={onOpen} onLongPress={onMore} android_ripple={{ color: colors.fill }} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11, paddingHorizontal: 12, borderBottomWidth: last ? 0 : 0.6, borderColor: colors.line }}>
+      <IconBadge icon={v.icon} color={v.color} size={44} />
+      <View style={{ flex: 1 }}>
+        <T v="h3" numberOfLines={1}>{item.name}</T>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
+          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: col }} />
+          <T v="small" numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5 }}>{item.isFolder ? '' : bytes(item.size) + ' · '}{item.modifiedTime ? dateStr(item.modifiedTime, false) : ''} · {item.accountEmail.split('@')[0]}</T>
+        </View>
+      </View>
+      <Pressable hitSlop={10} onPress={onMore}><Ionicons name="ellipsis-horizontal" size={20} color={colors.muted} /></Pressable>
+    </Pressable>
+  );
+}
+
+/** "Volume" style card: combined ring + one coloured segment per Google account. */
+export function VolumeCard({ onAdd, onManage, compact }: { onAdd?: () => void; onManage?: () => void; compact?: boolean }) {
+  const { accounts } = useApp();
+  const { quotas, loading } = useDrive();
+  const rows = accounts.map((a) => ({ a, q: quotas[a.id] }));
+  const ok = rows.filter((r): r is { a: DriveAccount; q: Exclude<typeof r.q, 'error' | undefined> } => !!r.q && r.q !== 'error');
+  const used = ok.reduce((s, r) => s + r.q.usage, 0);
+  const quotaComplete = rows.length > 0 && ok.length === rows.length;
+  const limited = ok.length > 0 && ok.every((r) => r.q.limit);
+  const total = limited ? ok.reduce((s, r) => s + (r.q.limit ?? 0), 0) : 0;
+  const segs = ok.map((r) => ({ value: total ? r.q.usage / total : 0, color: accountColor(accounts, r.a.id) }));
+  return (
+    <Card tint={A} onPress={onManage} style={{ marginTop: 16 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+        <Ring size={compact ? 118 : 128} stroke={13} segments={segs}>
+          {loading && !ok.length ? <ActivityIndicator color={A} /> : (
+            <View style={{ alignItems: 'center' }}>
+              <T v="title" style={{ fontSize: 24 }}>{!quotaComplete ? 'Partial' : limited && total ? `${Math.round((used / total) * 100)}%` : bytes(used)}</T>
+              <T v="cap" style={{ marginTop: 1 }}>{limited ? 'USED' : 'IN USE'}</T>
+            </View>
+          )}
+        </Ring>
+        <View style={{ flex: 1 }}>
+          <T v="cap">TOTAL STORAGE</T>
+          <T v="title" style={{ fontSize: 26, marginTop: 2 }}>{quotaComplete ? bytes(used) : '—'}</T>
+          <T v="small">{!quotaComplete ? (accounts.length ? 'Some account quotas are unavailable' : 'No account connected') : limited ? `of ${bytes(total)} · ${bytes(Math.max(0, total - used))} free` : 'Unlimited plan on one account'}</T>
+        </View>
+      </View>
+      <View style={{ marginTop: 18, gap: 11 }}>
+        {rows.map(({ a, q }) => {
+          const c = accountColor(accounts, a.id);
+          const frac = q && q !== 'error' && q.limit ? q.usage / q.limit : 0;
+          return (
+            <View key={a.id}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c }} />
+                <T v="small" style={{ flex: 1, fontWeight: '600', color: colors.ink }} numberOfLines={1}>{a.email}{a.primary ? '  · Primary' : ''}</T>
+                <T v="small" style={{ fontSize: 12.5 }}>{!q ? '…' : q === 'error' ? (a.needsReauth ? 'Reconnect' : 'Unavailable') : `${bytes(q.usage)}${q.limit ? ' / ' + bytes(q.limit) : ''}`}</T>
+              </View>
+              <Bar value={frac} color={c} height={6} />
+            </View>
+          );
+        })}
+      </View>
+      {onAdd && googleConfigured() ? <View style={{ marginTop: 18 }}><Button title="Add Google account" icon="add-circle-outline" variant="soft" accent={A} onPress={onAdd} small /></View> : null}
+    </Card>
+  );
+}

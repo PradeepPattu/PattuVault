@@ -1,0 +1,80 @@
+# PattuVault — React Native Android app
+
+PattuVault is a personal Android-first app built with **React Native, Expo SDK 54 and TypeScript**. The mobile application is the main product. It does not require a custom Express server, PostgreSQL or Docker Desktop.
+
+## Main experience
+
+- **Storage** — connect multiple Google accounts and browse their Drive files in one combined view; account-aware folders, search, quota summary, upload, download, rename, trash and image preview.
+- **Money** — track money lent or borrowed, due dates, repayments and outstanding balances.
+- **Home** — dashboard with storage, money and reminder summaries.
+- **Tasks** — dated and timed reminders, call/payment/meeting categories, repeat rules and local notifications.
+- **Vault** — password records encrypted on-device, re-authentication before reveal/copy, password generator and CSV import.
+- **Laddu AI** — switch between Gemini, OpenAI and Anthropic using your own provider key; proposed task/money actions require confirmation.
+- **Profile and settings** — connected accounts, PIN, biometric unlock, auto-lock, screenshot protection, AI settings and backup/restore.
+- **Backup** — encrypted backup to Google Drive's hidden app-data area or an encrypted `.pvbk` file.
+
+## Important security and release status
+
+This repository is a substantial personal-app implementation, **not an audited or verified production release**. The source has not been compiled or run on your phone in this delivery environment. Google OAuth, Drive operations, notifications, biometrics, backup recovery and Android UI must be tested on a real Android device before storing important information.
+
+Local app records (profile, reminders, money records, connected-account metadata and vault entries) are stored as one authenticated encrypted payload using a device-held key. Google refresh tokens and AI provider keys are held in Android SecureStore. The encrypted backup uses a separate user-supplied passphrase. No custom backend is required by this architecture.
+
+Known limitations to understand before use:
+
+- Android Autofill integration is not included in this build; vault copy/reveal is available, but system-wide password autofill is a separate native Android feature.
+- Google Drive's full `drive` scope is **restricted**. Personal use may qualify for Google's personal-use exception, but an unverified-app warning and user cap can still apply. Public distribution requires the relevant Google verification and policy steps.
+- AI provider keys are stored on this device and sent directly to the selected provider. This is intended for personal use, not a multi-user public deployment.
+- AI provider selection means one provider is selected for a conversation; it is not a multi-agent ensemble.
+- Restoring a backup replaces local tasks, money records and vault records; it does not merge them. Connected Google tokens and AI API keys are deliberately not included in backups.
+- Google Drive file content remains in Google Drive; PattuVault's backup contains PattuVault records, not a mirror of every Drive file.
+- No independent security audit has been performed.
+
+## Requirements
+
+- Windows 10/11 64-bit
+- Node.js 22 LTS (recommended) and npm
+- Android Studio with Android SDK / platform tools
+- Android phone with Developer options + USB debugging, or an Android emulator
+- Google Cloud project and Android OAuth client ID for Drive access
+- Optional API key from Gemini, OpenAI or Anthropic for Laddu AI
+
+Docker Desktop is **not required**. PostgreSQL and an Express API are not part of this serverless mobile architecture.
+
+## Quick start
+
+1. Extract this project ZIP.
+2. Follow [`docs/SETUP.md`](docs/SETUP.md) carefully. Google OAuth setup and the Android SHA-1 must be completed before live Drive sign-in can work.
+3. Install dependencies with `npm ci` (or `npm install` if you intentionally update dependencies).
+4. Run `npm run typecheck`.
+5. Build and install a native Android development build with `npx expo prebuild --platform android` then `npx expo run:android`.
+6. Complete the real-device checklist in [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md).
+
+## Project structure
+
+```text
+PattuVault/
+├── App.tsx                  # App lifecycle, lock screen, screen shell
+├── app.config.ts            # Expo / Android configuration
+├── src/
+│   ├── screens/             # Home, Storage, Money, Tasks, Vault, Laddu, etc.
+│   ├── ui/                  # Shared visual system, navigation, sheets, drawer
+│   ├── services/            # Google OAuth/Drive, AI, crypto, backup, notifications
+│   ├── state/               # Zustand state and local persistence
+│   ├── lib/                 # Formatting, byte and cryptographic helpers
+│   ├── theme.ts             # Colours, accents and UI tokens
+│   └── types.ts             # Shared domain types
+├── docs/                    # Setup, verification, security and test guidance
+└── assets/                  # App icon assets
+```
+
+## Commands
+
+```powershell
+npm ci
+npm run typecheck
+npx expo-doctor
+npx expo prebuild --platform android
+npx expo run:android
+```
+
+For an installable APK, configure EAS and use the `preview` profile in `eas.json`. See the setup guide.

@@ -1,0 +1,46 @@
+/**
+ * PattuVault Telegram service boundary.
+ *
+ * This adapter deliberately fails closed until the native TDLib module and
+ * generated TDLib Android artifacts are installed. It never silently falls
+ * back to Google Drive.
+ */
+import { NativeModules, Platform } from 'react-native';
+
+type TelegramNative = {
+  getStatus(): Promise<{ state: string; authorized: boolean; detail?: string }>;
+  setTdlibParameters(apiId: number, apiHash: string, databaseKey: string): Promise<void>;
+  sendPhoneNumber(phoneNumber: string): Promise<void>;
+  checkAuthenticationCode(code: string): Promise<void>;
+  checkAuthenticationPassword(password: string): Promise<void>;
+};
+
+const native = NativeModules.PattuVaultTelegram as TelegramNative | undefined;
+
+function requireNative(): TelegramNative {
+  if (Platform.OS !== 'android') throw new Error('Telegram MTProto storage is currently Android-only.');
+  if (!native) throw new Error('Telegram native module is not installed. Build TDLib and install the Android patch first.');
+  return native;
+}
+
+export type TelegramAuthStatus = { state: string; authorized: boolean; detail?: string };
+
+export const telegramStorage = {
+  getStatus(): Promise<TelegramAuthStatus> {
+    return requireNative().getStatus();
+  },
+  configure(apiId: number, apiHash: string, databaseKey: string): Promise<void> {
+    if (!Number.isInteger(apiId) || apiId <= 0) throw new Error('Invalid Telegram API ID.');
+    if (!apiHash.trim() || !databaseKey) throw new Error('Telegram API hash and local database key are required.');
+    return requireNative().setTdlibParameters(apiId, apiHash, databaseKey);
+  },
+  submitPhone(phoneNumber: string): Promise<void> {
+    return requireNative().sendPhoneNumber(phoneNumber);
+  },
+  submitCode(code: string): Promise<void> {
+    return requireNative().checkAuthenticationCode(code);
+  },
+  submitPassword(password: string): Promise<void> {
+    return requireNative().checkAuthenticationPassword(password);
+  },
+};
