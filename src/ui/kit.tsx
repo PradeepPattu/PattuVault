@@ -148,6 +148,7 @@ export function Segmented<K extends string>({ options, value, onChange, accent =
 
 export function Avatar({ name, uri, size = 44, accent = ACCENT }: { name: string; uri?: string; size?: number; accent?: string }) {
   const [bad, setBad] = useState(false);
+  useEffect(() => { setBad(false); }, [uri]);
   if (uri && !bad) return <Image source={{ uri }} onError={() => setBad(true)} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.fill }} />;
   return (
     <LinearGradient colors={[accent, withAlpha(accent, 0.6)]} style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center' }}>
@@ -198,38 +199,34 @@ export function Row({ icon, color = ACCENT, title, sub, right, onPress, danger, 
 }
 
 export function Bar({ value, color = ACCENT, height = 8 }: { value: number; color?: string; height?: number }) {
-  const w = useRef(new Animated.Value(0)).current;
-  useEffect(() => { Animated.timing(w, { toValue: Math.max(0, Math.min(1, value)), duration: 700, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start(); }, [value, w]);
+  const pct = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)) * 100;
   return (
     <View style={{ height, borderRadius: height, backgroundColor: colors.fill, overflow: 'hidden' }}>
-      <Animated.View style={{ height, borderRadius: height, backgroundColor: color, width: w.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) }} />
+      <View style={{ height, borderRadius: height, backgroundColor: color, width: `${pct}%` }} />
     </View>
   );
 }
 
 export function Ring({ size = 150, stroke = 14, segments, children }: { size?: number; stroke?: number; segments: { value: number; color: string }[]; children?: ReactNode }) {
-  const [t, setT] = useState(0);
-  const anim = useRef(new Animated.Value(0)).current;
+  const scale = useRef(new Animated.Value(0.92)).current;
   useEffect(() => {
-    const id = anim.addListener(({ value }) => setT(value));
-    Animated.timing(anim, { toValue: 1, duration: 900, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start();
-    return () => anim.removeListener(id);
-  }, [anim]);
+    Animated.spring(scale, { toValue: 1, useNativeDriver: true, damping: 18, stiffness: 180 }).start();
+  }, [scale]);
   const r = (size - stroke) / 2, c = 2 * Math.PI * r;
   let offset = 0;
   return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+    <Animated.View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center', transform: [{ scale }] }}>
       <Svg width={size} height={size} style={StyleSheet.absoluteFill}>
         <Circle cx={size / 2} cy={size / 2} r={r} stroke={colors.fill} strokeWidth={stroke} fill="none" />
         {segments.filter((s) => s.value > 0).map((s, i) => {
-          const len = Math.max(0, s.value * c * t - 3);
-          const el = <Circle key={i} cx={size / 2} cy={size / 2} r={r} stroke={s.color} strokeWidth={stroke} fill="none" strokeLinecap="round" strokeDasharray={`${len} ${c}`} strokeDashoffset={-offset * c * t} rotation={-90} origin={`${size / 2}, ${size / 2}`} />;
+          const len = Math.max(2, s.value * c - 3);
+          const el = <Circle key={i} cx={size / 2} cy={size / 2} r={r} stroke={s.color} strokeWidth={stroke} fill="none" strokeLinecap="round" strokeDasharray={`${len} ${c}`} strokeDashoffset={-offset * c} rotation={-90} origin={`${size / 2}, ${size / 2}`} />;
           offset += s.value;
           return el;
         })}
       </Svg>
       {children}
-    </View>
+    </Animated.View>
   );
 }
 

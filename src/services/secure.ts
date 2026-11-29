@@ -13,6 +13,4 @@ export const KEYS = {
   backupPass: 'pv.backuppass', // legacy, only deleted
   backupKey: 'pv.backupkey',
   ai: (p: string) => `pv.ai.${p}`,
-  refresh: (accountId: string) => `pv.rt.${accountId}`,
-googleAccount: (accountId: string) => `pv.google.account.${accountId}`,
 };

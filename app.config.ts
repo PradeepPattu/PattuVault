@@ -1,11 +1,5 @@
 import type { ExpoConfig } from 'expo/config';
 
-// The Google Android OAuth client id decides the redirect scheme Google accepts.
-const clientId = process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ?? '';
-const reverseScheme = clientId
-  ? `com.googleusercontent.apps.${clientId.replace('.apps.googleusercontent.com', '')}`
-  : undefined;
-
 const config: ExpoConfig = {
   name: 'PattuVault',
   slug: 'pattuvault',
@@ -14,21 +8,27 @@ const config: ExpoConfig = {
   userInterfaceStyle: 'light',
   backgroundColor: '#FFFFFF',
   icon: './assets/icon.png',
-  scheme: reverseScheme ? ['pattuvault', reverseScheme] : 'pattuvault',
+  scheme: 'pattuvault',
   newArchEnabled: true,
   android: {
     package: 'com.pattu.pattuvault',
     // Keystore-bound secrets cannot survive Android Auto Backup, so a half-restored
-    // install would be unreadable. Recovery goes through the encrypted Drive backup instead.
+    // install would be unreadable. Recovery goes through encrypted Telegram backup instead.
     allowBackup: false,
-    adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#FFFFFF' },
+    adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#06081C' },
     permissions: [
       'READ_CONTACTS',
       'USE_BIOMETRIC',
       'USE_FINGERPRINT',
       'POST_NOTIFICATIONS',
       'SCHEDULE_EXACT_ALARM',
+      'SET_WALLPAPER',
       'RECEIVE_BOOT_COMPLETED',
+      'USE_FULL_SCREEN_INTENT',
+      'FOREGROUND_SERVICE',
+      'FOREGROUND_SERVICE_DATA_SYNC',
+      'FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+      'WAKE_LOCK',
       'VIBRATE',
     ],
   },

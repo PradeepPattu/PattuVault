@@ -3,7 +3,9 @@ import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { dateStr, inr, sameDay } from '../lib/format';
 import { outstanding } from '../services/ai';
-import { useApp } from '../state/store';
+import { syncHomeWidgets } from '../services/widgetBridge';
+import { useCloudStorage } from '../state/cloudStorage';
+import { flushNow, useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { accents, colors, withAlpha } from '../theme';
 import { MoneyEntry } from '../types';
@@ -24,6 +26,19 @@ export function Money() {
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState<MoneyEntry | 'new' | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function onRefresh() {
+    setRefreshing(true);
+    try {
+      await flushNow().catch(() => {});
+      const s = useApp.getState();
+      syncHomeWidgets(s.tasks, s.money, s.phase === 'locked', useCloudStorage.getState().files);
+      toast('Payments refreshed.', 'ok');
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const receive = money.filter((m) => m.kind === 'lent').reduce((s, m) => s + outstanding(m), 0);
   const owe = money.filter((m) => m.kind === 'borrowed').reduce((s, m) => s + outstanding(m), 0);
@@ -37,7 +52,7 @@ export function Money() {
   const detail = money.find((m) => m.id === detailId) ?? null;
 
   return (
-    <Page title="Money" subtitle="Who owes you and who you owe" accent={A}>
+    <Page title="Money" subtitle="Who owes you and who you owe" accent={A} onRefresh={() => void onRefresh()} refreshing={refreshing}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
         <Card tint={A} style={{ flexGrow: 1, flexBasis: 145, minWidth: 0 }} pad={14}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Ionicons name="arrow-down-circle" size={18} color={A} /><T v="cap">YOU WILL GET</T></View>

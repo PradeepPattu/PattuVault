@@ -10,6 +10,7 @@ export interface Task {
   contactName?: string;
   dueAt: string; // ISO
   recurrence: Recurrence;
+  alarm?: boolean;
   done: boolean;
   doneAt?: string;
   notifId?: string;
@@ -45,15 +46,6 @@ export interface VaultEntry {
   updatedAt: string;
 }
 
-export interface DriveAccount {
-  id: string; // Google subject
-  email: string;
-  name?: string;
-  picture?: string;
-  primary: boolean;
-  needsReauth?: boolean;
-}
-
 export type AiProvider = 'gemini' | 'openai' | 'anthropic';
 export interface Settings {
   biometric: boolean;
@@ -71,18 +63,29 @@ export interface Profile {
   name: string;
   email: string;
   picture?: string;
-  googleSub?: string;
-  authProvider?: 'google' | 'telegram';
+  authProvider: 'telegram';
+  telegramUserId?: string;
   telegramPhone?: string;
   telegramUsername?: string;
 }
 
+export interface BackupFolderSnapshot {
+  id: string;
+  name: string;
+  parentId: string | null;
+  scope: 'photos' | 'files';
+  createdAt: number;
+  favorite?: boolean;
+}
+
 export interface BackupData {
   format: 'PATTUVAULT_BACKUP';
-  version: 2;
+  version: 2 | 3;
   createdAt: string;
   profileName: string;
   tasks: Task[];
   money: MoneyEntry[];
   vault: VaultEntry[];
+  folders?: BackupFolderSnapshot[];
+  settings?: Partial<Settings>;
 }

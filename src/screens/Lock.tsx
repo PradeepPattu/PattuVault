@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { googleConfigured, signInWithGoogle } from '../services/google';
 import { biometricPrompt, lockoutRemainingMs, NEW_PIN_LENGTH, PinLength, pinLength, savePin, verifyPin } from '../services/security';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
@@ -101,25 +100,14 @@ export function Lock() {
   }, [pin, busy, mode, selectedPinLength, storedPinLength, processPin]);
 
   function forgot() {
-    if (!profile?.googleSub) {
-      Alert.alert(
-        'Google recovery is not linked',
-        'This profile has no registered Google recovery account. The Telegram account password cannot replace the app PIN. You can change the PIN from Security after unlocking.',
-      );
-      return;
-    }
-    Alert.alert('Reset PIN', 'Confirm it is you by signing in with the Google account you registered with. Your data stays safe.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Verify with Google', onPress: async () => {
-        if (!googleConfigured()) return toast('Google is not configured.', 'error');
-        try {
-          const id = await signInWithGoogle();
-          if (!id) return;
-          if (id.id !== profile?.googleSub) return toast(`Please sign in as ${profile?.email}.`, 'error');
-          setPin(''); setSelectedPinLength(storedPinLength); setMode('new');
-        } catch (e: any) { toast(e.message, 'error'); }
-      } },
-    ]);
+    Alert.alert(
+      'Forgot app PIN?',
+      'Your app PIN is separate from your Telegram two-step password. If biometrics are enabled you can unlock with your fingerprint and change your PIN in Security. Otherwise you can sign out & erase this device and restore your encrypted data from Telegram after reconnecting.',
+      [
+        { text: 'OK', style: 'cancel' },
+        ...(settings.biometric ? [{ text: 'Use biometrics', onPress: () => { void bio(); } }] : []),
+      ],
+    );
   }
 
   const title = mode === 'enter' ? `Welcome back, ${profile?.name.split(' ')[0] ?? ''}` : mode === 'new' ? 'Choose a new PIN' : 'Confirm new PIN';

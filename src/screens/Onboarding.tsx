@@ -1,17 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import React, { useEffect, useRef, useState } from 'react';
 import * as Contacts from 'expo-contacts';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Notifications from 'expo-notifications';
+import React, { useEffect, useRef, useState } from 'react';
 import { Animated, AppState, KeyboardAvoidingView, Linking, Platform, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { bytes, dateStr } from '../lib/format';
-import { BackupInfo, findBackups, restoreFromDrive, storeBackupKey } from '../services/backup';
 import { BackupKey } from '../lib/crypto';
-import { GoogleIdentity, googleConfigured, signInWithGoogle } from '../services/google';
+import { bytes, dateStr } from '../lib/format';
+import { performBackup } from '../services/autobackup';
+import {
+  findLatestTelegramBackup,
+  restoreFromTelegram,
+  storeBackupKey,
+  TelegramBackupInfo,
+} from '../services/backup';
 import { setupNotifications } from '../services/notifications';
 import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, savePin } from '../services/security';
 import { telegramStorage, TelegramAccount, TelegramAuthStatus } from '../services/telegram';
+import { useCloudStorage } from '../state/cloudStorage';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { ACCENT, colors, withAlpha } from '../theme';
@@ -20,15 +26,49 @@ import { PinPad } from '../ui/Chrome';
 import { Button, Card, Chips, Field, IconBadge, T } from '../ui/kit';
 import { Logo } from '../ui/Logo';
 
-type Step = 'welcome' | 'telegram-api' | 'telegram-phone' | 'telegram-code' | 'telegram-password' | 'telegram-account' | 'restore' | 'name' | 'pin' | 'confirm' | 'bio' | 'permissions';
-const ORDER: Step[] = ['welcome', 'telegram-api', 'telegram-phone', 'telegram-code', 'telegram-password', 'telegram-account', 'restore', 'name', 'pin', 'confirm', 'bio', 'permissions'];
+type Step =
+  | 'welcome'
+  | 'telegram-api'
+  | 'telegram-phone'
+  | 'telegram-code'
+  | 'telegram-password'
+  | 'telegram-account'
+  | 'restore'
+  | 'name'
+  | 'pin'
+  | 'confirm'
+  | 'bio'
+  | 'permissions';
+
+const ORDER: Step[] = [
+  'welcome',
+  'telegram-api',
+  'telegram-phone',
+  'telegram-code',
+  'telegram-password',
+  'telegram-account',
+  'restore',
+  'name',
+  'pin',
+  'confirm',
+  'bio',
+  'permissions',
+];
+
 type Permission = { granted: boolean; canAskAgain: boolean };
 type Permissions = { notifications: Permission; contacts: Permission; exactAlarms: Permission };
 
 function StepView({ children, k }: { children: React.ReactNode; k: string }) {
   const p = useRef(new Animated.Value(0)).current;
-  useEffect(() => { p.setValue(0); Animated.spring(p, { toValue: 1, useNativeDriver: true, damping: 18, stiffness: 160 }).start(); }, [k, p]);
-  return <Animated.View style={{ flex: 1, opacity: p, transform: [{ translateY: p.interpolate({ inputRange: [0, 1], outputRange: [26, 0] }) }] }}>{children}</Animated.View>;
+  useEffect(() => {
+    p.setValue(0);
+    Animated.spring(p, { toValue: 1, useNativeDriver: true, damping: 18, stiffness: 160 }).start();
+  }, [k, p]);
+  return (
+    <Animated.View style={{ flex: 1, opacity: p, transform: [{ translateY: p.interpolate({ inputRange: [0, 1], outputRange: [26, 0] }) }] }}>
+      {children}
+    </Animated.View>
+  );
 }
 
 function StatusMessage({ success, text }: { success: boolean; text: string }) {
@@ -41,7 +81,14 @@ function StatusMessage({ success, text }: { success: boolean; text: string }) {
   );
 }
 
-function PermissionCard({ title, description, permission, busy, onRequest, onSettings }: {
+function PermissionCard({
+  title,
+  description,
+  permission,
+  busy,
+  onRequest,
+  onSettings,
+}: {
   title: string;
   description: string;
   permission: Permission;
@@ -76,8 +123,6 @@ export function Onboarding() {
 
   const [step, setStep] = useState<Step>('welcome');
   const [busy, setBusy] = useState(false);
-  const [identity, setIdentity] = useState<GoogleIdentity | null>(null);
-  const [authProvider, setAuthProvider] = useState<'google' | 'telegram' | null>(null);
   const [telegramApiId, setTelegramApiId] = useState('');
   const [telegramApiHash, setTelegramApiHash] = useState('');
   const [telegramPhone, setTelegramPhone] = useState('');
@@ -87,9 +132,11 @@ export function Onboarding() {
   const [telegramAccount, setTelegramAccount] = useState<TelegramAccount | null>(null);
   const [telegramTested, setTelegramTested] = useState(false);
   const [telegramFailed, setTelegramFailed] = useState(false);
-  const [found, setFound] = useState<BackupInfo | null>(null);
+  const [cloudFileCount, setCloudFileCount] = useState(0);
+  const [cloudTotalBytes, setCloudTotalBytes] = useState(0);
+  const [found, setFound] = useState<TelegramBackupInfo | null>(null);
   const [phrase, setPhrase] = useState('');
-  const [restored, setRestored] = useState<{ data: BackupData; info: BackupInfo; bk: BackupKey } | null>(null);
+  const [restored, setRestored] = useState<{ data: BackupData; info: TelegramBackupInfo; bk: BackupKey | null } | null>(null);
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [pin2, setPin2] = useState('');
@@ -109,7 +156,11 @@ export function Onboarding() {
   useEffect(() => {
     if (step !== 'confirm' || pin2.length !== selectedPinLength) return;
     if (pin2 === pin) setTimeout(() => setStep(bioOk ? 'bio' : 'permissions'), 180);
-    else { setShake((s) => s + 1); toast("PINs didn't match. Start again.", 'error'); setTimeout(() => { setPin(''); setPin2(''); setStep('pin'); }, 450); }
+    else {
+      setShake((s) => s + 1);
+      toast("PINs didn't match. Start again.", 'error');
+      setTimeout(() => { setPin(''); setPin2(''); setStep('pin'); }, 450);
+    }
   }, [pin2, selectedPinLength]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (step !== 'permissions') return;
@@ -118,20 +169,6 @@ export function Onboarding() {
     return () => sub.remove();
   }, [step]);
 
-  async function google() {
-    setBusy(true);
-    try {
-      const id = await signInWithGoogle();
-      if (!id) return;
-      setAuthProvider('google');
-      setIdentity(id);
-      setName(id.name ?? '');
-      const backups = await findBackups([{ id: id.id, email: id.email, name: id.name, picture: id.picture, primary: true }]);
-      if (backups.length) { setFound(backups[0]); setStep('restore'); } else setStep('name');
-    } catch (e: any) { toast(e.message || 'Google sign-in failed.', 'error'); }
-    finally { setBusy(false); }
-  }
-
   async function beginTelegram() {
     setBusy(true);
     try {
@@ -139,23 +176,31 @@ export function Onboarding() {
       setTelegramStatus(status);
       if (!status.nativeLibraryReady) {
         setTelegramFailed(true);
-        toast('Telegram sign-in is unavailable because the official TDLib Android runtime is not installed in this build. You can continue with Google.', 'error');
+        toast('Telegram sign-in is unavailable because the official TDLib Android runtime is not installed in this build.', 'error');
         return;
       }
-      setAuthProvider('telegram');
-      setStep('telegram-api');
+      if (status.authorized || status.state === 'ready') {
+        await completeTelegramLogin(telegramPhone);
+      } else if (status.state === 'waitCode') {
+        setStep('telegram-code');
+      } else if (status.state === 'waitPassword') {
+        setStep('telegram-password');
+      } else if (status.state === 'waitPhoneNumber') {
+        setStep('telegram-phone');
+      } else {
+        setStep('telegram-api');
+      }
     } catch {
       setTelegramFailed(true);
-      toast('Telegram sign-in is unavailable in this build. Continue with Google or install the official TDLib Android runtime.', 'error');
+      toast('Telegram sign-in is unavailable in this build.', 'error');
     } finally { setBusy(false); }
   }
 
-  function useGoogleInstead() {
+  function resetToWelcome() {
     setTelegramApiHash('');
     setTelegramCode('');
     setTelegramPassword('');
     setTelegramAccount(null);
-    setAuthProvider(null);
     setStep('welcome');
   }
 
@@ -177,12 +222,17 @@ export function Onboarding() {
     setTelegramFailed(false);
     try {
       await telegramStorage.configure(id, telegramApiHash.trim());
-      const status = await waitForTelegramState(['waitPhoneNumber']);
+      const status = await waitForTelegramState(['waitPhoneNumber', 'ready']);
       setTelegramStatus(status);
       if (!status.nativeLibraryReady) throw new Error('The official Telegram TDLib Android runtime is unavailable.');
-      if (status.state !== 'waitPhoneNumber') throw new Error(`Telegram setup did not reach phone verification. Current state: ${status.state}.`);
       setTelegramApiHash('');
-      setStep('telegram-phone');
+      if (status.authorized) {
+        await completeTelegramLogin(telegramPhone);
+      } else if (status.state === 'waitPhoneNumber') {
+        setStep('telegram-phone');
+      } else {
+        throw new Error(`Telegram setup did not reach phone verification. Current state: ${status.state}.`);
+      }
     } catch (error) {
       setTelegramFailed(true);
       setTelegramTested(true);
@@ -245,15 +295,44 @@ export function Onboarding() {
     return status;
   }
 
+  async function syncAndCheckRecovery(account: TelegramAccount) {
+    await useCloudStorage.getState().ensureChannel();
+    const syncRes = await useCloudStorage.getState().syncFromChannel();
+    const syncedFiles = useCloudStorage.getState().files;
+    setCloudFileCount(syncedFiles.length || syncRes.added);
+    setCloudTotalBytes(syncedFiles.reduce((sum, f) => sum + Math.max(0, f.size || 0), 0));
+
+    const backup = await findLatestTelegramBackup().catch(() => null);
+    setFound(backup);
+    if (backup && backup.mode === 'auto') {
+      try {
+        const res = await restoreFromTelegram(backup, { telegramUserId: account.userId || account.phoneNumber });
+        setRestored({ data: res.data, info: backup, bk: res.bk });
+        if (res.data.profileName) setName(res.data.profileName);
+      } catch {
+        // Leave found backup available for manual retry if needed
+      }
+    }
+  }
+
   async function completeTelegramLogin(phone: string) {
     const status = await telegramStorage.getStatus();
     setTelegramStatus(status);
     if (!status.authorized) throw new Error('Telegram has not confirmed the account yet.');
-    setTelegramAccount(await telegramStorage.getAccountInfo());
-    setTelegramPhone(phone);
+    const account = await telegramStorage.getAccountInfo();
+    setTelegramAccount(account);
+    setTelegramPhone(account.phoneNumber || phone);
+    setName([account.firstName, account.lastName].filter(Boolean).join(' '));
     setTelegramTested(false);
     setTelegramFailed(false);
     setStep('telegram-account');
+    try {
+      await syncAndCheckRecovery(account);
+      setTelegramStatus(await telegramStorage.getStatus());
+      setTelegramTested(true);
+    } catch {
+      setTelegramTested(false);
+    }
   }
 
   async function testTelegramConnection() {
@@ -264,15 +343,27 @@ export function Onboarding() {
       const status = await telegramStorage.getStatus();
       if (!status.nativeLibraryReady || !status.authorized) throw new Error('Telegram is not connected. Complete Telegram verification first.');
       const account = await telegramStorage.getAccountInfo();
-      setTelegramStatus(status);
+      await syncAndCheckRecovery(account);
+      setTelegramStatus(await telegramStorage.getStatus());
       setTelegramAccount(account);
       setTelegramTested(true);
-      toast('Telegram connection verified.');
+      toast('Telegram connection & PattuVault Storage verified.');
     } catch (error) {
       setTelegramTested(true);
       setTelegramFailed(true);
       toast(error instanceof Error ? error.message : 'Telegram connection test failed.', 'error');
     } finally { setBusy(false); }
+  }
+
+  function continueAfterTelegramVerified() {
+    if (found && !restored) {
+      setStep('restore');
+      return;
+    }
+    if (!name.trim()) {
+      setName([telegramAccount?.firstName, telegramAccount?.lastName].filter(Boolean).join(' '));
+    }
+    setStep(restored ? 'pin' : 'name');
   }
 
   async function refreshPermissions() {
@@ -323,33 +414,28 @@ export function Onboarding() {
   }
 
   async function finishOnboarding() {
-    if (!authProvider || (authProvider === 'google' && !identity)) return;
     setBusy(true);
     try {
       await savePin(pin);
-      if (authProvider === 'google' && identity) {
-        await completeOnboarding(
-          { name: name.trim(), email: identity.email, picture: identity.picture, googleSub: identity.id, authProvider: 'google' },
-          [{ id: identity.id, email: identity.email, name: identity.name, picture: identity.picture, primary: true }],
-          { biometric: enableBio },
-        );
-      } else {
-        await completeOnboarding(
-          {
-            name: name.trim(),
-            email: 'Telegram account',
-            authProvider: 'telegram',
-            telegramPhone: telegramAccount?.phoneNumber || telegramPhone,
-            telegramUsername: telegramAccount?.username,
-          },
-          [],
-          { biometric: enableBio },
-        );
-      }
+      await useCloudStorage.getState().ensureChannel().catch(() => {});
+      await completeOnboarding(
+        {
+          name: name.trim() || [telegramAccount?.firstName, telegramAccount?.lastName].filter(Boolean).join(' ') || 'User',
+          email: telegramAccount?.phoneNumber || telegramPhone || 'Telegram account',
+          authProvider: 'telegram',
+          telegramUserId: telegramAccount?.userId,
+          telegramPhone: telegramAccount?.phoneNumber || telegramPhone,
+          telegramUsername: telegramAccount?.username,
+        },
+        { biometric: enableBio },
+      );
+
       if (restored) {
-        await storeBackupKey(restored.bk);
+        if (restored.bk) await storeBackupKey(restored.bk);
         await applyBackup(restored.data);
-        setLastBackup(restored.info.file.modifiedTime, restored.info.account.email);
+        setLastBackup(restored.info.createdAt, restored.info.mode === 'passphrase' ? 'Telegram (Password protected)' : 'Telegram (Auto-sync)');
+      } else {
+        void performBackup().catch(() => {});
       }
       useUI.getState().setTab('home');
     } catch (error) {
@@ -373,13 +459,17 @@ export function Onboarding() {
     if (!found || phrase.length < 1) return;
     setBusy(true);
     try {
-      const { data, bk } = await useUI.getState().withBusy('Decrypting your backup… this takes a few seconds', () => restoreFromDrive(found, phrase));
-      setRestored({ data, info: found, bk });
-      if (data.profileName) setName(data.profileName);
-      toast(`Restored ${data.tasks.length} reminders, ${data.money.length} money entries, ${data.vault.length} passwords.`);
-      setStep('name');
-    } catch (e: any) { setShake((s) => s + 1); toast(e.message, 'error'); }
-    finally { setBusy(false); }
+      const res = await useUI.getState().withBusy('Decrypting your Telegram backup… a few seconds', () =>
+        restoreFromTelegram(found, { passphrase: phrase, telegramUserId: telegramAccount?.userId })
+      );
+      setRestored({ data: res.data, info: found, bk: res.bk });
+      if (res.data.profileName) setName(res.data.profileName);
+      toast(`Restored ${res.data.vault.length} passwords, ${res.data.money.length} money entries, ${res.data.tasks.length} reminders.`);
+      setStep('pin');
+    } catch (e: any) {
+      setShake((s) => s + 1);
+      toast(e.message, 'error');
+    } finally { setBusy(false); }
   }
 
   const idx = ORDER.indexOf(step);
@@ -398,21 +488,36 @@ export function Onboarding() {
           {step === 'welcome' && (
             <View style={{ flex: 1, justifyContent: 'space-between' }}>
               <View style={{ alignItems: 'center', marginTop: 24 }}>
-                <Logo size={96} />
+                <Logo size={116} />
                 <T v="hero" style={{ marginTop: 26, fontSize: 38 }}>PattuVault</T>
-                <T v="body" c={colors.ink2} style={{ textAlign: 'center', marginTop: 10, lineHeight: 23, maxWidth: 310 }}>Your files, money, reminders and passwords. Private, in one place.</T>
+                <T v="body" c={colors.ink2} style={{ textAlign: 'center', marginTop: 10, lineHeight: 23, maxWidth: 310 }}>
+                  Your private Telegram cloud for files, passwords, money records & reminders.
+                </T>
               </View>
               <View style={{ gap: 12, marginVertical: 30 }}>
-                {[['cloud', 'All your Google Drives as one storage', '#0A84FF'], ['key', 'Passwords encrypted on this phone', '#F43F75'], ['sparkles', 'Laddu AI helps you plan your day', ACCENT]].map(([icon, text, c]) => (
-                  <Card key={text} pad={14} r={22}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}><IconBadge icon={icon as any} color={c as string} size={42} /><T v="h3" style={{ flex: 1 }}>{text}</T></View></Card>
+                {[
+                  ['paper-plane', 'Private PattuVault Storage on Telegram', '#168ACD'],
+                  ['key', 'Passwords, money & reminders auto-backed up', '#F43F75'],
+                  ['sparkles', 'Laddu AI helps you plan your day', ACCENT],
+                ].map(([icon, text, c]) => (
+                  <Card key={text} pad={14} r={22}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                      <IconBadge icon={icon as any} color={c as string} size={42} />
+                      <T v="h3" style={{ flex: 1 }}>{text}</T>
+                    </View>
+                  </Card>
                 ))}
               </View>
               <View style={{ gap: 10 }}>
                 <Button title="Continue with Telegram" icon="paper-plane" onPress={beginTelegram} loading={busy} accent="#168ACD" />
-                <Button title="Continue with Google" icon="logo-google" onPress={google} loading={busy} />
-                {telegramFailed && <T v="small" c={colors.danger} style={{ textAlign: 'center', lineHeight: 18 }}>Telegram sign-in needs the official TDLib Android runtime, which is not included in this build. No sign-in was simulated.</T>}
-                {!googleConfigured() && <T v="small" c={colors.danger} style={{ textAlign: 'center', marginTop: 12 }}>Google client ID missing. Follow docs/SETUP.md.</T>}
-                <T v="small" style={{ textAlign: 'center', marginTop: 14, fontSize: 12, lineHeight: 17 }}>Google Drive access is used to show your files and to store your encrypted backup. We have no server and no one else can read your data.</T>
+                {telegramFailed && (
+                  <T v="small" c={colors.danger} style={{ textAlign: 'center', lineHeight: 18 }}>
+                    Telegram sign-in needs the official TDLib Android runtime in this build.
+                  </T>
+                )}
+                <T v="small" style={{ textAlign: 'center', marginTop: 14, fontSize: 12, lineHeight: 17 }}>
+                  Everything stays inside your private Telegram channel and encrypted local storage. Zero third-party servers.
+                </T>
               </View>
             </View>
           )}
@@ -422,13 +527,13 @@ export function Onboarding() {
               <IconBadge icon="key" color="#168ACD" size={62} />
               <T v="title" style={{ marginTop: 18 }}>Telegram API credentials</T>
               <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>
-                Telegram’s official MTProto flow needs your API ID and hash before it can request a phone verification code. Values are passed directly to the Android TDLib bridge and encrypted there.
+                Telegram’s official MTProto flow needs your API ID and hash before requesting phone verification. Credentials are encrypted in Android Keystore.
               </T>
               <Field label="API ID" value={telegramApiId} onChangeText={setTelegramApiId} keyboardType="number-pad" placeholder="Telegram API ID" autoCapitalize="none" />
               <Field label="API hash" value={telegramApiHash} onChangeText={setTelegramApiHash} secure placeholder="32-character API hash" autoCapitalize="none" />
-              {telegramTested && <StatusMessage success={!telegramFailed} text={telegramFailed ? 'Setup failed. Check the API ID/hash and TDLib availability.' : 'Credentials accepted by TDLib. This is not a confirmed account connection yet.'} />}
+              {telegramTested && <StatusMessage success={!telegramFailed} text={telegramFailed ? 'Setup failed. Check the API ID/hash and TDLib availability.' : 'Credentials accepted by TDLib.'} />}
               <Button title="Continue to phone verification" icon="arrow-forward" onPress={configureTelegram} loading={busy} disabled={!telegramApiId || !telegramApiHash} accent="#168ACD" />
-              <View style={{ marginTop: 10 }}><Button title="Back to sign-in options" variant="ghost" onPress={useGoogleInstead} /></View>
+              <View style={{ marginTop: 10 }}><Button title="Back" variant="ghost" onPress={resetToWelcome} /></View>
             </View>
           )}
 
@@ -436,13 +541,12 @@ export function Onboarding() {
             <View style={{ flex: 1 }}>
               <IconBadge icon="call" color="#168ACD" size={62} />
               <T v="title" style={{ marginTop: 18 }}>Your Telegram phone</T>
-              <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>Enter the number attached to your Telegram account, including country code. Telegram chooses the verification route for this account.</T>
-              <Field label="Phone number" value={telegramPhone} onChangeText={setTelegramPhone} keyboardType="phone-pad" placeholder="+12345678900" autoCapitalize="none" />
+              <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>
+                Enter the phone number attached to your Telegram account, including + and country code.
+              </T>
+              <Field label="Phone number" value={telegramPhone} onChangeText={setTelegramPhone} keyboardType="phone-pad" placeholder="+919876543210" autoCapitalize="none" />
               <Button title="Request verification" icon="paper-plane" onPress={sendTelegramPhone} loading={busy} disabled={!telegramPhone.trim()} accent="#168ACD" />
-              <View style={{ marginTop: 10, gap: 8 }}>
-                <Button title="Back" variant="ghost" onPress={() => setStep('telegram-api')} disabled={busy} />
-                <Button title="Use Google instead" variant="ghost" onPress={useGoogleInstead} disabled={busy} />
-              </View>
+              <View style={{ marginTop: 10 }}><Button title="Back" variant="ghost" onPress={() => setStep('telegram-api')} disabled={busy} /></View>
             </View>
           )}
 
@@ -451,20 +555,34 @@ export function Onboarding() {
               <IconBadge icon="chatbubble-ellipses" color="#168ACD" size={62} />
               <T v="title" style={{ marginTop: 18 }}>Verify your Telegram account</T>
               <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>
-                {telegramStatus?.codeType === 'authenticationCodeTypeSms' ? 'Telegram sent an SMS verification code.' : 'Check the Telegram app on a device where you are already signed in. Telegram may offer another method when permitted.'}
+                {telegramStatus?.codeType === 'authenticationCodeTypeSms'
+                  ? 'Telegram sent an SMS verification code.'
+                  : 'Check the Telegram app on a device where you are already signed in.'}
               </T>
               <Field label="Verification code" value={telegramCode} onChangeText={setTelegramCode} keyboardType="number-pad" placeholder="Code from Telegram" autoCapitalize="none" />
               <Button title="Verify code" icon="checkmark" onPress={verifyTelegramCode} loading={busy} disabled={!telegramCode.trim()} accent="#168ACD" />
               {telegramStatus?.nextCodeType === 'authenticationCodeTypeSms' && (
-                <View style={{ marginTop: 10 }}><Button title="Request SMS code" icon="chatbox-ellipses" variant="soft" accent="#168ACD" loading={busy} onPress={async () => {
-                  setBusy(true);
-                  try { await telegramStorage.resendCode(); setTelegramStatus(await waitForTelegramState(['waitCode'])); toast('Telegram was asked to send the permitted SMS code.'); }
-                  catch (error) { toast(error instanceof Error ? error.message : 'Telegram could not send an SMS code.', 'error'); }
-                  finally { setBusy(false); }
-                }} /></View>
+                <View style={{ marginTop: 10 }}>
+                  <Button
+                    title="Request SMS code"
+                    icon="chatbox-ellipses"
+                    variant="soft"
+                    accent="#168ACD"
+                    loading={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        await telegramStorage.resendCode();
+                        setTelegramStatus(await waitForTelegramState(['waitCode']));
+                        toast('Telegram was asked to send the permitted SMS code.');
+                      } catch (error) {
+                        toast(error instanceof Error ? error.message : 'Telegram could not send an SMS code.', 'error');
+                      } finally { setBusy(false); }
+                    }}
+                  />
+                </View>
               )}
-              <View style={{ marginTop: 8 }}><Button title="Use Google instead" variant="ghost" onPress={useGoogleInstead} disabled={busy} /></View>
-              <T v="cap" style={{ marginTop: 14, lineHeight: 17 }}>SMS is shown only when Telegram reports it as an available next method. Telegram app verification may be required instead.</T>
+              <View style={{ marginTop: 8 }}><Button title="Start over" variant="ghost" onPress={resetToWelcome} disabled={busy} /></View>
             </View>
           )}
 
@@ -472,10 +590,12 @@ export function Onboarding() {
             <View style={{ flex: 1 }}>
               <IconBadge icon="lock-closed" color="#168ACD" size={62} />
               <T v="title" style={{ marginTop: 18 }}>Telegram two-step password</T>
-              <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>Your Telegram account has two-step verification enabled. This is separate from the four-digit PattuVault app PIN.</T>
+              <T v="small" style={{ marginTop: 8, marginBottom: 22, fontSize: 14.5, lineHeight: 20 }}>
+                Your Telegram account has two-step verification enabled. This is separate from the four-digit PattuVault app PIN.
+              </T>
               <Field label="Telegram password" value={telegramPassword} onChangeText={setTelegramPassword} secure autoCapitalize="none" />
               <Button title="Verify Telegram password" onPress={verifyTelegramPassword} loading={busy} disabled={!telegramPassword} accent="#168ACD" />
-              <View style={{ marginTop: 8 }}><Button title="Use Google instead" variant="ghost" onPress={useGoogleInstead} disabled={busy} /></View>
+              <View style={{ marginTop: 8 }}><Button title="Start over" variant="ghost" onPress={resetToWelcome} disabled={busy} /></View>
             </View>
           )}
 
@@ -487,12 +607,24 @@ export function Onboarding() {
                 <T v="h2">{[telegramAccount?.firstName, telegramAccount?.lastName].filter(Boolean).join(' ') || 'Telegram user'}</T>
                 <T v="small" style={{ marginTop: 5 }}>{telegramAccount?.phoneNumber || telegramPhone}</T>
                 {telegramAccount?.username ? <T v="small" style={{ marginTop: 3 }}>@{telegramAccount.username}</T> : null}
-                <View style={{ marginTop: 12 }}><StatusMessage success={telegramTested && !telegramFailed} text={telegramFailed ? 'Connection test failed. Check your connection and try again.' : telegramTested ? 'Telegram connection verified.' : 'Run a live TDLib account check before continuing.'} /></View>
+                <View style={{ marginTop: 12 }}>
+                  <StatusMessage
+                    success={telegramTested && !telegramFailed}
+                    text={
+                      telegramFailed
+                        ? 'Connection test failed. Check your connection and try again.'
+                        : telegramTested
+                          ? restored
+                            ? `Verified! Retrieved ${cloudFileCount} cloud files (${bytes(cloudTotalBytes)}), ${restored.data.vault.length} passwords, ${restored.data.money.length} money entries & ${restored.data.tasks.length} reminders.`
+                            : `Verified! PattuVault Storage connected (${cloudFileCount} cloud files · ${bytes(cloudTotalBytes)} retrieved).`
+                          : 'Tap Retrieve & Test Connection to sync your uploaded Telegram files and encrypted data.'
+                    }
+                  />
+                </View>
               </Card>
               <View style={{ gap: 10, marginTop: 18 }}>
-                <Button title="Test Telegram connection" icon="sync" onPress={testTelegramConnection} loading={busy} accent="#168ACD" />
-                <Button title="Continue" icon="arrow-forward" onPress={() => { setName([telegramAccount?.firstName, telegramAccount?.lastName].filter(Boolean).join(' ')); setStep('name'); }} disabled={!telegramTested || telegramFailed} />
-                <Button title="Use Google instead" variant="ghost" onPress={useGoogleInstead} disabled={busy} />
+                <Button title="Retrieve Files & Test Connection" icon="cloud-download-outline" onPress={testTelegramConnection} loading={busy} accent="#168ACD" />
+                <Button title="Continue" icon="arrow-forward" onPress={continueAfterTelegramVerified} disabled={!telegramTested || telegramFailed} />
               </View>
             </View>
           )}
@@ -500,8 +632,10 @@ export function Onboarding() {
           {step === 'restore' && found && (
             <View style={{ flex: 1 }}>
               <IconBadge icon="cloud-download" color="#0A84FF" size={64} />
-              <T v="title" style={{ marginTop: 18 }}>Backup found</T>
-              <T v="small" style={{ marginTop: 8, lineHeight: 20, fontSize: 14.5 }}>We found an encrypted backup in {found.account.email}, saved on {dateStr(found.file.modifiedTime)} ({bytes(found.file.size)}). Restore your reminders, money records and passwords?</T>
+              <T v="title" style={{ marginTop: 18 }}>Encrypted backup found</T>
+              <T v="small" style={{ marginTop: 8, lineHeight: 20, fontSize: 14.5 }}>
+                We found a password-protected backup in your PattuVault Storage channel, saved on {dateStr(found.createdAt)} ({bytes(found.size)}). Enter your backup password to restore passwords, money records & reminders.
+              </T>
               <View style={{ marginTop: 26 }}>
                 <Field label="Backup password" value={phrase} onChangeText={setPhrase} secure placeholder="The password you set when backing up" accent="#0A84FF" autoCapitalize="none" />
                 <Button title="Restore my data" icon="refresh" accent="#0A84FF" onPress={doRestore} loading={busy} disabled={!phrase} />
@@ -524,7 +658,9 @@ export function Onboarding() {
             <View style={{ flex: 1, alignItems: 'center' }}>
               <View style={{ alignItems: 'center', marginBottom: 34 }}>
                 <T v="title">{step === 'pin' ? 'Create your PIN' : 'Confirm your PIN'}</T>
-                <T v="small" style={{ marginTop: 8, textAlign: 'center', fontSize: 14.5 }}>{step === 'pin' ? `This ${selectedPinLength}-digit app PIN is separate from your Telegram password.` : 'Enter the same PIN again.'}</T>
+                <T v="small" style={{ marginTop: 8, textAlign: 'center', fontSize: 14.5 }}>
+                  {step === 'pin' ? `This ${selectedPinLength}-digit app PIN is separate from your Telegram password.` : 'Enter the same PIN again.'}
+                </T>
                 <View style={{ marginTop: 16 }}>
                   <Chips value={String(selectedPinLength)} onChange={choosePinLength} options={[{ key: '4', label: '4 digits' }, { key: '6', label: '6 digits' }]} />
                 </View>
@@ -537,7 +673,9 @@ export function Onboarding() {
             <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 }}>
               <IconBadge icon="finger-print" color={ACCENT} size={88} />
               <T v="title" style={{ marginTop: 14 }}>Unlock with biometrics</T>
-              <T v="small" style={{ textAlign: 'center', maxWidth: 300, lineHeight: 20, fontSize: 14.5 }}>Use your fingerprint or face to open PattuVault faster. Your PIN always works as a backup.</T>
+              <T v="small" style={{ textAlign: 'center', maxWidth: 300, lineHeight: 20, fontSize: 14.5 }}>
+                Use your fingerprint or face to open PattuVault faster. Your PIN always works as a backup.
+              </T>
               <View style={{ alignSelf: 'stretch', marginTop: 30, gap: 10 }}>
                 <Button title="Enable biometric unlock" icon="finger-print" onPress={enableBiometrics} loading={busy} />
                 <Button title="Not now" variant="ghost" onPress={() => { setEnableBio(false); setStep('permissions'); }} disabled={busy} />
@@ -549,12 +687,18 @@ export function Onboarding() {
             <View style={{ flex: 1 }}>
               <IconBadge icon="shield-checkmark" color={ACCENT} size={62} />
               <T v="title" style={{ marginTop: 18 }}>App permissions</T>
-              <T v="small" style={{ marginTop: 8, marginBottom: 18, fontSize: 14.5, lineHeight: 20 }}>Grant only what you want to use. You can continue without any optional permission.</T>
+              <T v="small" style={{ marginTop: 8, marginBottom: 18, fontSize: 14.5, lineHeight: 20 }}>
+                Grant only what you want to use. You can continue without any optional permission.
+              </T>
               <PermissionCard title="Notifications" description="Show reminders you create in PattuVault." permission={permissions.notifications} busy={permissionBusy === 'notifications'} onRequest={requestNotificationPermission} onSettings={openPermissionSettings} />
               <PermissionCard title="Contacts" description="Let you pick a contact when adding a reminder or money entry. Contacts stay on this device." permission={permissions.contacts} busy={permissionBusy === 'contacts'} onRequest={requestContactsPermission} onSettings={openPermissionSettings} />
-              {Platform.OS === 'android' && <PermissionCard title="Exact reminders" description="Allow Android to deliver scheduled reminders at their set time. You can still use the app if this stays off." permission={permissions.exactAlarms} busy={permissionBusy === 'exactAlarms'} onRequest={requestExactAlarmPermission} onSettings={requestExactAlarmPermission} />}
+              {Platform.OS === 'android' && (
+                <PermissionCard title="Exact reminders" description="Allow Android to deliver scheduled reminders at their set time. You can still use the app if this stays off." permission={permissions.exactAlarms} busy={permissionBusy === 'exactAlarms'} onRequest={requestExactAlarmPermission} onSettings={requestExactAlarmPermission} />
+              )}
               <Card pad={13} r={18} style={{ marginTop: 8, marginBottom: 18 }}>
-                <T v="cap" style={{ lineHeight: 18 }}>Photos and documents are accessed only through Android’s system file picker when you choose a file. No broad media permission is needed. Fingerprint is optional and handled separately above.</T>
+                <T v="cap" style={{ lineHeight: 18 }}>
+                  Photos and documents are accessed only through Android’s system file picker when you choose a file. No broad media permission is needed. Fingerprint is optional and handled separately above.
+                </T>
               </Card>
               <Button title="Finish setup" icon="checkmark" onPress={finishOnboarding} loading={busy} />
               <View style={{ marginTop: 8 }}><Button title="Skip permissions and finish" variant="ghost" onPress={finishOnboarding} disabled={busy} /></View>

@@ -7,7 +7,7 @@ import { Alert, Linking, Pressable, View } from 'react-native';
 import { generatePassword, passwordStrength } from '../lib/crypto';
 import { parseCsv } from '../lib/format';
 import { withoutLock } from '../services/security';
-import { useApp } from '../state/store';
+import { flushNow, useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { accents, colors } from '../theme';
 import { VaultCategory, VaultEntry } from '../types';
@@ -37,6 +37,17 @@ export function Vault() {
   const [editing, setEditing] = useState<VaultEntry | 'new' | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [ask, reauthNode] = useReauth();
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function onRefresh() {
+    setRefreshing(true);
+    try {
+      await flushNow().catch(() => {});
+      toast('Vault refreshed.', 'ok');
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const list = useMemo(() => vault.filter((v) => (cat === 'all' || (cat === 'fav' ? v.favorite : v.category === cat)) &&
     (!q.trim() || `${v.title} ${v.username} ${v.url ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))).sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.title.localeCompare(b.title)), [vault, q, cat]);
@@ -63,7 +74,7 @@ export function Vault() {
   }
 
   return (
-    <Page title="Vault" subtitle={`${vault.length} saved ${vault.length === 1 ? 'login' : 'logins'} · encrypted on this phone`} accent={A}>
+    <Page title="Vault" subtitle={`${vault.length} saved ${vault.length === 1 ? 'login' : 'logins'} · encrypted on this phone`} accent={A} onRefresh={() => void onRefresh()} refreshing={refreshing}>
       <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
         <View style={{ flex: 1.4 }}><Button title="Add login" icon="add" accent={A} onPress={() => setEditing('new')} /></View>
         <View style={{ flex: 1 }}><Button title="Import" icon="download-outline" variant="soft" accent={A} onPress={importCsv} /></View>

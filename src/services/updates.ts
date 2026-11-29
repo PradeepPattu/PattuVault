@@ -1,4 +1,6 @@
-export const UPDATE_SOURCE = { owner: '', repo: '' } as const;
+import { nativeFiles, UpdateDownloadProgress } from './nativeFiles';
+
+export const UPDATE_SOURCE = { owner: 'PradeepPattu', repo: 'PattuVault1' } as const;
 
 export type UpdateCheck =
   | { kind: 'unconfigured' }
@@ -47,4 +49,22 @@ export async function checkForUpdates(installedVersion: string): Promise<UpdateC
     typeof (asset as { browser_download_url?: unknown }).browser_download_url === 'string');
   if (!apk) throw new Error('A newer release exists, but it does not include an Android APK.');
   return { kind: 'available', installedVersion, latestVersion: data.tag_name, releaseUrl: data.html_url, apkUrl: apk.browser_download_url };
+}
+
+export async function downloadAndInstallApk(
+  apkUrl: string,
+  onProgress: (p: UpdateDownloadProgress) => void
+): Promise<{ apkPath: string; status: 'installer_launched' | 'permission_required' }> {
+  const sub = nativeFiles.onUpdateProgress(onProgress);
+  try {
+    const validated = await nativeFiles.downloadAndValidateApk(apkUrl);
+    const status = await nativeFiles.launchApkInstaller(validated.apkPath);
+    return { apkPath: validated.apkPath, status };
+  } finally {
+    sub.remove();
+  }
+}
+
+export async function retryLaunchApkInstaller(apkPath: string): Promise<'installer_launched' | 'permission_required'> {
+  return nativeFiles.launchApkInstaller(apkPath);
 }

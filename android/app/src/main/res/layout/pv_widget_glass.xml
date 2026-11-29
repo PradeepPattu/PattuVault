@@ -5,7 +5,10 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:gravity="center_vertical"
-    android:padding="17dp"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="14dp"
+    android:paddingBottom="13dp"
     android:background="@drawable/pv_widget_glass_bg">
 
     <LinearLayout
@@ -16,35 +19,48 @@
 
         <TextView
             android:id="@+id/pv_widget_icon"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
             android:gravity="center"
             android:text="✦"
-            android:textColor="#30363B"
-            android:textSize="22sp" />
+            android:textColor="#1E293B"
+            android:textSize="18sp" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:layout_marginStart="6dp"
             android:text="PATTUVAULT"
-            android:textColor="#626B73"
+            android:textColor="#64748B"
             android:textSize="10sp"
-            android:letterSpacing="0.10"
+            android:letterSpacing="0.12"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/pv_widget_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="@drawable/pv_widget_badge_bg"
             android:text="LIVE"
-            android:textColor="#47765A"
-            android:textSize="12sp"
+            android:textColor="#4F46E5"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:paddingStart="9dp"
             android:paddingEnd="9dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp" />
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp" />
+
+        <TextView
+            android:id="@+id/pv_widget_btn_privacy"
+            android:layout_width="28dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/pv_widget_btn_bg"
+            android:gravity="center"
+            android:text="👁"
+            android:textColor="#334155"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <TextView
@@ -52,60 +68,109 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="PattuVault"
-        android:textColor="#171A1D"
-        android:textSize="23sp"
+        android:textColor="#0F172A"
+        android:textSize="19sp"
         android:textStyle="bold"
-        android:layout_marginTop="4dp" />
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:layout_marginTop="5dp" />
 
     <TextView
         android:id="@+id/pv_widget_subtitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Your private space"
-        android:textColor="#454C53"
-        android:textSize="16sp"
-        android:layout_marginTop="5dp" />
+        android:text="Private Cloud · Reminders · Money"
+        android:textColor="#475569"
+        android:textSize="12.5sp"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:layout_marginTop="2dp" />
 
     <TextView
         android:id="@+id/pv_widget_row1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text=""
-        android:textColor="#454C53"
-        android:textSize="14sp"
+        android:textColor="#1E293B"
+        android:textSize="13sp"
         android:maxLines="1"
         android:ellipsize="end"
-        android:layout_marginTop="12dp" />
+        android:layout_marginTop="9dp" />
 
     <TextView
         android:id="@+id/pv_widget_row2"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text=""
-        android:textColor="#454C53"
-        android:textSize="14sp"
+        android:textColor="#1E293B"
+        android:textSize="13sp"
         android:maxLines="1"
         android:ellipsize="end"
-        android:layout_marginTop="7dp" />
+        android:layout_marginTop="5dp" />
 
     <TextView
         android:id="@+id/pv_widget_row3"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text=""
-        android:textColor="#454C53"
-        android:textSize="14sp"
+        android:textColor="#1E293B"
+        android:textSize="13sp"
         android:maxLines="1"
         android:ellipsize="end"
-        android:layout_marginTop="7dp" />
+        android:layout_marginTop="5dp" />
 
-    <TextView
-        android:id="@+id/pv_widget_footer"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Tap to open"
-        android:textColor="#47765A"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:layout_marginTop="12dp" />
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="9dp">
+
+        <TextView
+            android:id="@+id/pv_widget_footer"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Tap card to switch view"
+            android:textColor="#4F46E5"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/pv_widget_btn_prev"
+            android:layout_width="28dp"
+            android:layout_height="26dp"
+            android:background="@drawable/pv_widget_btn_bg"
+            android:gravity="center"
+            android:text="‹"
+            android:textColor="#1E293B"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/pv_widget_btn_refresh"
+            android:layout_width="28dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/pv_widget_btn_bg"
+            android:gravity="center"
+            android:text="↻"
+            android:textColor="#1E293B"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/pv_widget_btn_next"
+            android:layout_width="28dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/pv_widget_btn_bg"
+            android:gravity="center"
+            android:text="›"
+            android:textColor="#1E293B"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

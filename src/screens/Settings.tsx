@@ -1,70 +1,182 @@
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
+import * as Contacts from 'expo-contacts';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Notifications from 'expo-notifications';
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Switch, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, Switch, View } from 'react-native';
 import { dateStr, bytes, timeStr } from '../lib/format';
 import { PROVIDERS, askLaddu } from '../services/ai';
-import { performBackup } from '../services/autobackup';
-import { BackupInfo, exportBackupFile, findBackups, getStoredBackupKey, importBackupFile, restoreFromDrive, storeBackupKey } from '../services/backup';
+import { performBackup, performCommonBackup, retrieveAllFromTelegram } from '../services/autobackup';
+import { clearBackupKey, exportBackupFile, findLatestTelegramBackup, getStoredBackupKey, importBackupFile, restoreFromTelegram, storeBackupKey, TelegramBackupInfo } from '../services/backup';
 import { BackupKey, makeBackupKey } from '../lib/crypto';
-import { signInWithGoogle } from '../services/google';
+import { CacheInfo, nativeFiles } from '../services/nativeFiles';
+import { setupNotifications } from '../services/notifications';
 import { KEYS, secure } from '../services/secure';
 import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, PinLength, pinLength, savePin, verifyPin } from '../services/security';
-import { checkForUpdates, UpdateCheck } from '../services/updates';
-import { useDrive } from '../state/drive';
+import { telegramStorage, TelegramAccount, TelegramAuthStatus } from '../services/telegram';
+import { checkForUpdates, downloadAndInstallApk, retryLaunchApkInstaller, UpdateCheck } from '../services/updates';
+import { formatBytes, useCloudStorage } from '../state/cloudStorage';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
-import { ACCENT, accents, colors } from '../theme';
+import { ACCENT, accents, colors, withAlpha } from '../theme';
 import { BackupData, AiProvider } from '../types';
 import { Overlay, PinPad } from '../ui/Chrome';
 import { Sheet } from '../ui/Sheet';
-import { Avatar, Button, Card, Chips, Field, Row, SectionTitle, T } from '../ui/kit';
-import { accountColor } from './Storage';
+import { Avatar, Bar, Button, Card, Chips, Field, Row, SectionTitle, T } from '../ui/kit';
 
 const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) => <Switch value={value} onValueChange={onChange} trackColor={{ true: ACCENT, false: 'rgba(15,23,42,0.15)' }} thumbColor="#fff" />;
 
 // ================= Profile =================
 export function Profile({ onClose }: { onClose: () => void }) {
-  const { profile, accounts, settings, setProfileName, wipeAll } = useApp();
-  const { push, clearOverlays, showToast } = useUI();
+  const { profile, settings, setProfileName, setProfilePicture, wipeAll } = useApp();
+  const { files, channelInfo, clearLocalThumbPaths } = useCloudStorage();
+  const { push, clearOverlays, showToast, setTab, setStorageSection } = useUI();
   const [editName, setEditName] = useState(false);
   const [name, setName] = useState(profile?.name ?? '');
   const [updateState, setUpdateState] = useState<UpdateCheck | { kind: 'checking' } | { kind: 'failed'; message: string } | null>(null);
+  const [dlProgress, setDlProgress] = useState<number | null>(null);
+  const [dlStatus, setDlStatus] = useState<string | null>(null);
+  const [downloadedApk, setDownloadedApk] = useState<string | null>(null);
+  const [cacheSheet, setCacheSheet] = useState(false);
+  const [cacheInfo, setCacheInfo] = useState<CacheInfo | null>(null);
+  const [permSheet, setPermSheet] = useState(false);
+  const [perms, setPerms] = useState({ notifications: false, contacts: false, exactAlarms: Platform.OS !== 'android' });
+
   const lastBackup = settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))}` : 'Never backed up';
   const installedVersion = Constants.expoConfig?.version ?? '0.0.0';
+  const queueCount = files.filter((f) => f.uploadStatus !== 'backed_up').length;
+
+  async function refreshCache() {
+    if (Platform.OS !== 'android') return;
+    try { setCacheInfo(await nativeFiles.getCacheInfo()); } catch { /* ignore */ }
+  }
+
+  async function refreshPerms() {
+    try {
+      const [n, c] = await Promise.all([Notifications.getPermissionsAsync(), Contacts.getPermissionsAsync()]);
+      const exact = Platform.OS === 'android' ? await telegramStorage.checkExactAlarmPermission().catch(() => false) : true;
+      setPerms({ notifications: n.granted, contacts: c.granted, exactAlarms: exact });
+    } catch { /* ignore */ }
+  }
+
   async function checkUpdates() {
     setUpdateState({ kind: 'checking' });
+    setDlProgress(null);
+    setDlStatus(null);
+    setDownloadedApk(null);
     try { setUpdateState(await checkForUpdates(installedVersion)); }
     catch (error) { setUpdateState({ kind: 'failed', message: error instanceof Error ? error.message : 'Could not check for updates.' }); }
   }
+
+  async function startApkDownload(apkUrl: string) {
+    setDlProgress(0);
+    setDlStatus('Downloading & validating APK…');
+    try {
+      const res = await downloadAndInstallApk(apkUrl, (p) => setDlProgress(p.progress));
+      setDownloadedApk(res.apkPath);
+      setDlProgress(1);
+      setDlStatus(
+        res.status === 'permission_required'
+          ? 'Allow "Install unknown apps" in Android settings, then tap Install APK.'
+          : 'Android package installer opened for your confirmation.'
+      );
+    } catch (error) {
+      setDlProgress(null);
+      setDlStatus(error instanceof Error ? error.message : 'APK download failed.');
+      showToast(error instanceof Error ? error.message : 'APK download failed.', 'error');
+    }
+  }
+
   async function openUpdateRelease(url: string) {
     try { await Linking.openURL(url); }
     catch { showToast('Could not open the GitHub release page.', 'error'); }
   }
+
+  async function pickProfilePhoto() {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ type: ['image/*'], copyToCacheDirectory: true });
+      if (res.canceled || !res.assets?.length) return;
+      const asset = res.assets[0];
+      const extMatch = /\.([a-zA-Z0-9]+)$/.exec(asset.name || asset.uri || '');
+      const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+      const dir = FileSystem.documentDirectory;
+      let destUri = asset.uri;
+      if (dir) {
+        destUri = `${dir}profile-avatar-${Date.now()}.${ext}`;
+        await FileSystem.copyAsync({ from: asset.uri, to: destUri });
+        if (profile?.picture && profile.picture.startsWith(dir) && profile.picture !== destUri) {
+          await FileSystem.deleteAsync(profile.picture, { idempotent: true }).catch(() => {});
+        }
+      }
+      setProfilePicture(destUri);
+      showToast('Profile photo updated.', 'ok');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Could not update profile photo.', 'error');
+    }
+  }
+
   return (
     <Overlay title="Profile" onClose={onClose}>
       <View style={{ alignItems: 'center', marginVertical: 10 }}>
-        <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={92} />
+        <Pressable onPress={() => void pickProfilePhoto()} accessibilityLabel="Change profile photo">
+          <View>
+            <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={96} />
+            <View
+              style={{
+                position: 'absolute',
+                right: 0,
+                bottom: 0,
+                width: 30,
+                height: 30,
+                borderRadius: 15,
+                backgroundColor: ACCENT,
+                borderWidth: 2,
+                borderColor: '#FFFFFF',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="camera" size={15} color="#FFFFFF" />
+            </View>
+          </View>
+        </Pressable>
         <T v="title" style={{ marginTop: 14, fontSize: 24 }}>{profile?.name}</T>
         <T v="small">{profile?.email}</T>
-        <View style={{ marginTop: 12 }}><Button title="Edit name" variant="soft" small icon="create-outline" onPress={() => { setName(profile?.name ?? ''); setEditName(true); }} /></View>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
+          <Button title="Change photo" variant="soft" small icon="image-outline" onPress={() => void pickProfilePhoto()} />
+          <Button title="Edit name" variant="soft" small icon="create-outline" onPress={() => { setName(profile?.name ?? ''); setEditName(true); }} />
+          {profile?.picture ? (
+            <Button
+              title="Remove"
+              variant="ghost"
+              small
+              icon="trash-outline"
+              onPress={() => {
+                setProfilePicture(undefined);
+                showToast('Profile photo removed.', 'info');
+              }}
+            />
+          ) : null}
+        </View>
       </View>
-      {profile?.authProvider === 'telegram' && (
-        <Card pad={14} r={20} style={{ marginTop: 16 }}>
-          <T v="h3">Telegram account</T>
-          {profile.telegramPhone ? <T v="small" style={{ marginTop: 4 }}>{profile.telegramPhone}</T> : null}
-          {profile.telegramUsername ? <T v="small" style={{ marginTop: 2 }}>@{profile.telegramUsername}</T> : null}
-        </Card>
-      )}
-      <SectionTitle>{profile?.authProvider === 'telegram' ? 'Google Drive accounts' : 'Google account'}</SectionTitle>
+      <Card pad={14} r={20} style={{ marginTop: 16 }}>
+        <T v="h3">Telegram account</T>
+        <T v="small" style={{ marginTop: 4 }}>{profile?.telegramPhone || profile?.email || 'Connected'}</T>
+        {profile?.telegramUsername ? <T v="small" style={{ marginTop: 2 }}>@{profile.telegramUsername}</T> : null}
+      </Card>
+      <SectionTitle>Telegram Cloud & Storage</SectionTitle>
       <Card pad={8}>
-        {profile?.googleSub ? <Row icon="logo-google" color="#0A84FF" title={profile.email} sub="Signed-in Google identity" /> : null}
-        <Row icon="albums-outline" color="#0A84FF" title={accounts.length ? 'Connected Drive accounts' : 'Connect a Google Drive account'} sub={`${accounts.length} connected`} onPress={() => push('accounts')} last />
+        <Row icon="paper-plane" color="#168ACD" title="Telegram connection & channel" sub={channelInfo?.ready ? `${channelInfo.title} · Connected` : 'Configure API, test connection & channel'} onPress={() => push('telegram')} />
+        <Row icon="cloud-upload-outline" color={accents.tasks} title="Upload queue management" sub={queueCount ? `${queueCount} item(s) in queue` : 'Queue is empty'} onPress={() => { clearOverlays(); setStorageSection('queue'); setTab('storage'); }} />
+        <Row icon="trash-bin-outline" color={accents.vault} title="Cache management" sub="Clear local thumbnails & downloaded cache" onPress={() => { void refreshCache(); setCacheSheet(true); }} last />
       </Card>
       <SectionTitle>Data & security</SectionTitle>
       <Card pad={8}>
         <Row icon="cloud-upload-outline" color={accents.storage} title="Backup & restore" sub={lastBackup} onPress={() => push('backup')} />
         <Row icon="shield-checkmark-outline" color={accents.money} title="Security" sub="PIN, biometrics, auto-lock" onPress={() => push('security')} />
+        <Row icon="key-outline" color={accents.tasks} title="Permission management" sub="Notifications, contacts, exact reminders" onPress={() => { void refreshPerms(); setPermSheet(true); }} />
         <Row icon="sparkles-outline" color={ACCENT} title="Laddu AI" sub={`${PROVIDERS.find((p) => p.id === settings.aiProvider)?.name} · API key`} onPress={() => push('ai')} last />
       </Card>
       <SectionTitle>App updates</SectionTitle>
@@ -74,7 +186,7 @@ export function Profile({ onClose }: { onClose: () => void }) {
           <View style={{ flex: 1 }}>
             <T v="h3">PattuVault · v{installedVersion}</T>
             <T v="small">
-              {!updateState ? 'Check the configured GitHub release source.' :
+              {!updateState ? 'Check GitHub Releases (PradeepPattu/PattuVault1).' :
                 updateState.kind === 'checking' ? 'Checking for a newer release…' :
                 updateState.kind === 'unconfigured' ? 'Update source not configured.' :
                 updateState.kind === 'current' ? `Up to date · latest release ${updateState.latestVersion}` :
@@ -84,21 +196,70 @@ export function Profile({ onClose }: { onClose: () => void }) {
           </View>
         </View>
         <Button title="Check for updates" icon="refresh" variant="soft" loading={updateState?.kind === 'checking'} onPress={checkUpdates} />
-        {updateState?.kind === 'available' && (
-          <View style={{ marginTop: 9 }}>
-            <Button title="Open GitHub release" icon="open-outline" onPress={() => openUpdateRelease(updateState.releaseUrl)} />
-            <T v="cap" style={{ marginTop: 7, lineHeight: 17 }}>Android requires you to download and approve installation. PattuVault does not install updates silently.</T>
+        {dlProgress !== null && (
+          <View style={{ marginTop: 12 }}>
+            <Bar value={dlProgress} color={ACCENT} height={7} />
+            <T v="cap" style={{ marginTop: 5 }}>{Math.round(dlProgress * 100)}% · {dlStatus}</T>
           </View>
         )}
-        {updateState?.kind === 'unconfigured' && (
-          <T v="cap" style={{ marginTop: 7, lineHeight: 17 }}>Set the GitHub owner and repository in src/services/updates.ts before release checks can run.</T>
+        {dlProgress === null && dlStatus ? <T v="small" c={colors.danger} style={{ marginTop: 8 }}>{dlStatus}</T> : null}
+        {updateState?.kind === 'available' && (
+          <View style={{ marginTop: 10, gap: 8 }}>
+            {Platform.OS === 'android' && (
+              downloadedApk ? (
+                <Button title="Install APK" icon="download" onPress={() => void retryLaunchApkInstaller(downloadedApk)} />
+              ) : (
+                <Button title="Download & Install APK" icon="cloud-download" loading={dlProgress !== null && dlProgress < 1} onPress={() => void startApkDownload(updateState.apkUrl)} />
+              )
+            )}
+            <Button title="Open GitHub release" icon="open-outline" variant="soft" small onPress={() => openUpdateRelease(updateState.releaseUrl)} />
+            <T v="cap" style={{ marginTop: 4, lineHeight: 17 }}>APK packages are validated before launching Android’s system installer for your explicit confirmation.</T>
+          </View>
         )}
       </Card>
       <View style={{ marginTop: 26 }}>
-        <Button title="Sign out & erase this phone" icon="log-out-outline" variant="danger" onPress={() => Alert.alert('Erase all data on this phone?', 'Reminders, money records and passwords are removed from this device and Google access is revoked. Your Drive backup stays safe, so you can restore after signing in again.\n\nIf you have no backup, this data is lost forever.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Erase', style: 'destructive', onPress: async () => { clearOverlays(); await wipeAll(); } }])} />
+        <Button title="Sign out & erase this phone" icon="log-out-outline" variant="danger" onPress={() => Alert.alert('Erase all data on this phone?', 'Reminders, money records, passwords and your Telegram session are removed from this device. Your Telegram channel files and Drive backup stay safe in the cloud.\n\nIf you have no backup, local records are lost forever.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Erase', style: 'destructive', onPress: async () => { clearOverlays(); await wipeAll(); } }])} />
       </View>
       <Sheet visible={editName} onClose={() => setEditName(false)} title="Edit name" footer={<Button title="Save" onPress={() => { if (name.trim().length < 2) return showToast('Name is too short.', 'error'); setProfileName(name.trim()); setEditName(false); }} />}>
         <Field label="Name" value={name} onChangeText={setName} autoCapitalize="words" />
+      </Sheet>
+      <Sheet visible={cacheSheet} onClose={() => setCacheSheet(false)} title="Cache management">
+        <T v="small" style={{ marginBottom: 14, lineHeight: 19 }}>Clearing local cache frees phone storage without deleting any files stored in your Telegram PattuVault Storage channel.</T>
+        <Card pad={14} r={20} style={{ marginBottom: 14 }}>
+          <Row icon="images-outline" color="#6D5EF6" title="Thumbnails cache" right={<T v="h3">{formatBytes(cacheInfo?.thumbsBytes ?? 0)}</T>} />
+          <Row icon="archive-outline" color="#0A84FF" title="ZIP exports & updates" right={<T v="h3">{formatBytes((cacheInfo?.exportsBytes ?? 0) + (cacheInfo?.updatesBytes ?? 0))}</T>} />
+          <Row icon="cloud-download-outline" color="#12B76A" title="Downloaded cloud cache" right={<T v="h3">{formatBytes(cacheInfo?.downloadsBytes ?? 0)}</T>} last />
+        </Card>
+        <View style={{ gap: 10 }}>
+          <Button
+            title="Clear thumbnails & exports"
+            variant="soft"
+            onPress={async () => {
+              await nativeFiles.clearCache(false);
+              clearLocalThumbPaths();
+              await refreshCache();
+              showToast('Thumbnail and export cache cleared.', 'ok');
+            }}
+          />
+          <Button
+            title="Clear all local cache (keep Telegram cloud)"
+            variant="danger"
+            onPress={async () => {
+              await nativeFiles.clearCache(true);
+              clearLocalThumbPaths();
+              await refreshCache();
+              showToast('Local cache cleared. Cloud files remain untouched.', 'ok');
+            }}
+          />
+        </View>
+      </Sheet>
+      <Sheet visible={permSheet} onClose={() => setPermSheet(false)} title="Permissions">
+        <Card pad={8} style={{ marginBottom: 14 }}>
+          <Row icon="notifications-outline" color={accents.tasks} title="Notifications" sub={perms.notifications ? 'Granted' : 'Not granted'} right={!perms.notifications ? <Button title="Allow" small variant="soft" onPress={async () => { await setupNotifications(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} />
+          <Row icon="people-outline" color={accents.money} title="Contacts" sub={perms.contacts ? 'Granted' : 'Not granted'} right={!perms.contacts ? <Button title="Allow" small variant="soft" onPress={async () => { await Contacts.requestPermissionsAsync(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} />
+          <Row icon="alarm-outline" color={accents.storage} title="Exact reminders" sub={perms.exactAlarms ? 'Granted' : 'Not granted'} right={!perms.exactAlarms ? <Button title="Allow" small variant="soft" onPress={async () => { await telegramStorage.openExactAlarmSettings(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} last />
+        </Card>
+        <Button title="Open Android app settings" icon="settings-outline" variant="soft" onPress={() => void Linking.openSettings()} />
       </Sheet>
     </Overlay>
   );
@@ -106,16 +267,16 @@ export function Profile({ onClose }: { onClose: () => void }) {
 
 // ================= Backup & restore =================
 export function BackupScreen({ onClose }: { onClose: () => void }) {
-  const { settings, setSettings, accounts, applyBackup, snapshot, setLastBackup } = useApp();
+  const { profile, settings, setSettings, applyBackup, snapshot, setLastBackup } = useApp();
+  const { syncFromChannel } = useCloudStorage();
   const toast = useUI((s) => s.showToast);
   const [hasPass, setHasPass] = useState(false);
   const [passSheet, setPassSheet] = useState(false);
   const [p1, setP1] = useState(''); const [p2, setP2] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [found, setFound] = useState<BackupInfo[] | null>(null);
-  const [pick, setPick] = useState<BackupInfo | 'file' | null>(null);
+  const [found, setFound] = useState<TelegramBackupInfo | null>(null);
+  const [pick, setPick] = useState<TelegramBackupInfo | 'file' | null>(null);
   const [phrase, setPhrase] = useState('');
-  const primary = accounts.find((a) => a.primary) ?? accounts[0];
 
   const { withBusy } = useUI();
   useEffect(() => { getStoredBackupKey().then((v) => setHasPass(!!v)); }, []);
@@ -125,36 +286,90 @@ export function BackupScreen({ onClose }: { onClose: () => void }) {
     if (p1 !== p2) return toast('Passwords do not match.', 'error');
     try {
       const bk = await withBusy('Securing your backup password… a few seconds', () => makeBackupKey(p1));
-      await storeBackupKey(bk); setHasPass(true); setPassSheet(false); setP1(''); setP2(''); toast('Backup password saved.');
+      await storeBackupKey(bk); setHasPass(true); setPassSheet(false); setP1(''); setP2('');
+      toast('Backup password saved. Running cloud backup…');
+      void performBackup().catch(() => {});
     } catch (e: any) { toast(e.message || 'Could not save the password.', 'error'); }
   }
+
+  async function useAutoMode() {
+    await clearBackupKey();
+    setHasPass(false);
+    toast('Switched to automatic Telegram recovery.');
+    void performBackup().catch(() => {});
+  }
+
   async function backup() {
     setBusy('backup');
-    try { const r = await performBackup(); toast(`Backed up to ${r.email}.`); } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(null); }
-  }
-  async function scan() {
-    setBusy('scan');
-    try { const f = await findBackups(accounts); setFound(f); if (!f.length) toast('No backup found in your connected accounts.', 'info'); }
+    try {
+      const r = await performBackup();
+      toast(`All passwords, money, reminders & folders backed up (${r.label}).`);
+    } catch (e: any) { toast(e.message, 'error'); }
     finally { setBusy(null); }
   }
-  async function apply(data: BackupData, bk: BackupKey, info?: BackupInfo) {
-    Alert.alert('Replace data on this phone?', `Restoring replaces your current reminders, money records and passwords with the backup (${data.tasks.length} reminders, ${data.money.length} money entries, ${data.vault.length} passwords, saved ${dateStr(data.createdAt)}).`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Restore', style: 'destructive', onPress: async () => {
-        await storeBackupKey(bk); setHasPass(true);
-        await applyBackup(data);
-        if (info) setLastBackup(info.file.modifiedTime, info.account.email);
-        setPick(null); setPhrase(''); toast('Restore complete.');
-      } },
-    ]);
+
+  async function scan() {
+    setBusy('scan');
+    try {
+      await syncFromChannel().catch(() => {});
+      const f = await findLatestTelegramBackup();
+      setFound(f);
+      if (!f) toast('No app-data backup found in PattuVault Storage yet.', 'info');
+    } catch (e: any) {
+      toast(e.message || 'Could not check Telegram backup.', 'error');
+    } finally { setBusy(null); }
   }
-  async function doRestore() {
+
+  async function apply(data: BackupData, bk: BackupKey | null, info?: TelegramBackupInfo) {
+    Alert.alert(
+      'Replace data on this phone?',
+      `Restoring replaces your current reminders, money records and passwords with the backup (${data.tasks.length} reminders, ${data.money.length} money entries, ${data.vault.length} passwords, saved ${dateStr(data.createdAt)}).`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          style: 'destructive',
+          onPress: async () => {
+            if (bk) { await storeBackupKey(bk); setHasPass(true); }
+            await applyBackup(data);
+            if (info) setLastBackup(info.createdAt, info.mode === 'passphrase' ? 'Telegram (Password protected)' : 'Telegram (Auto-sync)');
+            setPick(null); setPhrase('');
+            toast('Restore complete.');
+          },
+        },
+      ]
+    );
+  }
+
+  async function restoreTelegramBackup(info: TelegramBackupInfo) {
+    if (info.mode === 'passphrase') {
+      setPhrase('');
+      setPick(info);
+      return;
+    }
+    setBusy('restore');
+    try {
+      const r = await withBusy('Restoring from PattuVault Storage…', () =>
+        restoreFromTelegram(info, { telegramUserId: profile?.telegramUserId })
+      );
+      await apply(r.data, r.bk, info);
+    } catch (e: any) {
+      toast(e.message || 'Could not restore Telegram backup.', 'error');
+    } finally { setBusy(null); }
+  }
+
+  async function doRestoreWithPassword() {
     if (!pick || !phrase) return;
     setBusy('restore');
     try {
-      const r = await withBusy('Decrypting your backup… a few seconds', () => (pick === 'file' ? importBackupFile(phrase) : restoreFromDrive(pick, phrase)));
+      const r = await withBusy('Decrypting your backup… a few seconds', () =>
+        pick === 'file'
+          ? importBackupFile(phrase)
+          : restoreFromTelegram(pick, { passphrase: phrase, telegramUserId: profile?.telegramUserId })
+      );
       if (r) await apply(r.data, r.bk, pick === 'file' ? undefined : pick);
-    } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(null); }
+    } catch (e: any) { toast(e.message, 'error'); }
+    finally { setBusy(null); }
   }
 
   return (
@@ -163,83 +378,80 @@ export function BackupScreen({ onClose }: { onClose: () => void }) {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Ionicons name={settings.lastBackupAt ? 'checkmark-circle' : 'alert-circle'} size={30} color={settings.lastBackupAt ? colors.success : colors.warn} />
           <View style={{ flex: 1 }}>
-            <T v="h2">{settings.lastBackupAt ? 'Backed up' : 'Not backed up yet'}</T>
-            <T v="small">{settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))} · ${settings.lastBackupEmail}` : 'Back up so you can restore after reinstalling.'}</T>
+            <T v="h2">{settings.lastBackupAt ? 'Backed up to Telegram' : 'Not backed up yet'}</T>
+            <T v="small">{settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))} · ${settings.lastBackupEmail || 'Telegram'}` : 'Back up passwords, money, reminders & folders to Telegram.'}</T>
           </View>
         </View>
-        <T v="small" style={{ marginTop: 12, lineHeight: 19 }}>Tasks, money records and passwords are encrypted on your phone with your backup password, then stored in a hidden app folder of {primary?.email}. Google and PattuVault cannot read it.</T>
+        <T v="small" style={{ marginTop: 12, lineHeight: 19 }}>
+          All passwords, money details, reminders, folders and settings are encrypted and stored inside your private PattuVault Storage channel on Telegram. Reconnecting Telegram after reinstalling automatically retrieves your files and app data.
+        </T>
         <View style={{ gap: 10, marginTop: 16 }}>
-          {!hasPass ? <Button title="Set backup password" icon="key" accent={accents.storage} onPress={() => setPassSheet(true)} /> : <Button title="Back up now" icon="cloud-upload" accent={accents.storage} onPress={backup} loading={busy === 'backup'} />}
+          <Button title="Back up to Telegram now" icon="cloud-upload" accent={accents.storage} onPress={backup} loading={busy === 'backup'} />
         </View>
       </Card>
 
       <SectionTitle>Settings</SectionTitle>
       <Card pad={8}>
-        <Row icon="sync" color={accents.storage} title="Automatic backup" sub="After changes and when you leave the app" right={<Toggle value={settings.autoBackup} onChange={(v) => setSettings({ autoBackup: v })} />} />
-        <Row icon="lock-closed-outline" color={accents.storage} title="Backup password" sub={hasPass ? 'Saved securely on this phone' : 'Not set'} onPress={() => setPassSheet(true)} last />
+        <Row icon="sync" color={accents.storage} title="Automatic Telegram backup" sub="Backs up after changes and when leaving the app" right={<Toggle value={settings.autoBackup} onChange={(v) => setSettings({ autoBackup: v })} />} />
+        <Row
+          icon="lock-closed-outline"
+          color={accents.storage}
+          title="Backup encryption"
+          sub={hasPass ? 'Custom password required on restore' : 'Automatic Telegram recovery (restores on login)'}
+          onPress={() => {
+            if (hasPass) {
+              Alert.alert('Backup encryption', 'Choose encryption mode:', [
+                { text: 'Change password', onPress: () => setPassSheet(true) },
+                { text: 'Use auto-recovery on Telegram login', onPress: () => void useAutoMode() },
+                { text: 'Cancel', style: 'cancel' },
+              ]);
+            } else {
+              setPassSheet(true);
+            }
+          }}
+          last
+        />
       </Card>
-      <T v="small" c={colors.danger} style={{ marginTop: 10, marginHorizontal: 6, lineHeight: 18, fontSize: 12.5 }}>Write your backup password down somewhere safe. If you forget it, the backup can never be opened.</T>
 
       <SectionTitle>Restore</SectionTitle>
       <Card pad={8}>
-        <Row icon="cloud-download-outline" color={accents.money} title="Restore from Google Drive" sub="Find the latest backup in your accounts" onPress={scan} right={busy === 'scan' ? undefined : undefined} />
-        {found?.map((f) => <Row key={f.account.id} icon="document-lock-outline" color={accountColor(accounts, f.account.id)} title={f.account.email} sub={`${dateStr(f.file.modifiedTime)} · ${bytes(f.file.size)}`} onPress={() => { setPhrase(''); setPick(f); }} />)}
-        <Row icon="folder-open-outline" color={accents.money} title="Restore from a backup file" sub="Choose a .pvbk file" onPress={() => { setPhrase(''); setPick('file'); }} last />
-      </Card>
-      <SectionTitle>Offline copy</SectionTitle>
-      <Card pad={8}>
-        <Row icon="share-outline" color={ACCENT} title="Export encrypted file" sub="Save a copy anywhere you like" last onPress={async () => { const bk = await getStoredBackupKey(); if (!bk) return setPassSheet(true); try { await exportBackupFile(snapshot(), bk); } catch (e: any) { toast(e.message, 'error'); } }} />
+        <Row icon="paper-plane" color={accents.money} title="Check Telegram backup" sub="Scan PattuVault Storage for latest backup & files" onPress={scan} />
+        {found && (
+          <Row
+            icon="document-lock-outline"
+            color={accents.storage}
+            title={`Telegram backup (${found.mode === 'passphrase' ? 'Password protected' : 'Auto-sync'})`}
+            sub={`${dateStr(found.createdAt)} · ${bytes(found.size)}`}
+            onPress={() => void restoreTelegramBackup(found)}
+          />
+        )}
+        <Row icon="folder-open-outline" color={accents.money} title="Restore from a .pvbk file" sub="Choose an exported backup file" onPress={() => { setPhrase(''); setPick('file'); }} last />
       </Card>
 
-      <Sheet visible={passSheet} onClose={() => setPassSheet(false)} title="Backup password" footer={<Button title="Save password" onPress={savePass} />}>
-        <T v="small" style={{ marginBottom: 16, lineHeight: 19 }}>Choose a long password you will remember. It is needed to restore on a new phone.</T>
+      <SectionTitle>Offline copy</SectionTitle>
+      <Card pad={8}>
+        <Row
+          icon="share-outline"
+          color={ACCENT}
+          title="Export encrypted file"
+          sub="Save a .pvbk copy anywhere you like"
+          last
+          onPress={async () => {
+            const bk = await getStoredBackupKey();
+            if (!bk) return setPassSheet(true);
+            try { await exportBackupFile(snapshot(), bk); } catch (e: any) { toast(e.message, 'error'); }
+          }}
+        />
+      </Card>
+
+      <Sheet visible={passSheet} onClose={() => setPassSheet(false)} title="Custom backup password" footer={<Button title="Save password" onPress={savePass} />}>
+        <T v="small" style={{ marginBottom: 16, lineHeight: 19 }}>Optional extra password required to decrypt your Telegram backup after reinstalling. Leave unset for automatic recovery on Telegram login.</T>
         <Field label="Password (10+ characters)" value={p1} onChangeText={setP1} secure autoCapitalize="none" />
         <Field label="Repeat password" value={p2} onChangeText={setP2} secure autoCapitalize="none" />
       </Sheet>
-      <Sheet visible={!!pick} onClose={() => setPick(null)} title="Enter backup password" footer={<Button title="Restore" icon="refresh" loading={busy === 'restore'} disabled={!phrase} onPress={doRestore} />}>
+      <Sheet visible={!!pick} onClose={() => setPick(null)} title="Enter backup password" footer={<Button title="Restore" icon="refresh" loading={busy === 'restore'} disabled={!phrase} onPress={doRestoreWithPassword} />}>
         <Field label="Backup password" value={phrase} onChangeText={setPhrase} secure autoCapitalize="none" placeholder="The password you set when backing up" />
       </Sheet>
-    </Overlay>
-  );
-}
-
-// ================= Google accounts =================
-export function AccountsScreen({ onClose }: { onClose: () => void }) {
-  const { accounts, upsertAccount, removeAccount } = useApp();
-  const { quotas, refresh } = useDrive();
-  const toast = useUI((s) => s.showToast);
-  async function add() {
-    try {
-      const id = await signInWithGoogle();
-      if (!id) return;
-      const existed = useApp.getState().accounts.some((a) => a.id === id.id);
-      upsertAccount({ id: id.id, email: id.email, name: id.name, picture: id.picture, primary: false });
-      toast(existed ? `${id.email} is already connected. In Google's picker choose "Use another account".` : `${id.email} connected.`, existed ? 'info' : 'ok'); refresh(useApp.getState().accounts);
-    } catch (e: any) { toast(e.message, 'error'); }
-  }
-  return (
-    <Overlay title="Google accounts" onClose={onClose}>
-      <T v="small" style={{ marginBottom: 16, lineHeight: 19 }}>Every connected Drive is combined into one storage. The account you signed in with is Primary and is used first; when it is full, new uploads go to the next account.</T>
-      <View style={{ gap: 12 }}>
-        {accounts.map((a) => {
-          const q = quotas[a.id];
-          return (
-            <Card key={a.id} pad={16} r={24}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <Avatar name={a.name ?? a.email} uri={a.picture} size={46} accent={accountColor(accounts, a.id)} />
-                <View style={{ flex: 1 }}>
-                  <T v="h3" numberOfLines={1}>{a.email}</T>
-                  <T v="small" c={a.needsReauth ? colors.danger : colors.ink2}>{a.needsReauth ? 'Needs reconnect' : q && q !== 'error' ? `${bytes(q.usage)}${q.limit ? ' of ' + bytes(q.limit) : ''} used` : a.primary ? 'Primary' : 'Connected'}</T>
-                </View>
-                {a.primary ? <View style={{ paddingHorizontal: 10, height: 26, borderRadius: 13, backgroundColor: 'rgba(109,94,246,0.12)', justifyContent: 'center' }}><T v="small" c={ACCENT} style={{ fontWeight: '700', fontSize: 11.5 }}>PRIMARY</T></View> : (
-                  <Button title="Remove" variant="danger" small onPress={() => Alert.alert('Remove account?', `${a.email} will no longer appear in your storage. Its files stay in Google Drive.`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: () => removeAccount(a.id) }])} />
-                )}
-              </View>
-            </Card>
-          );
-        })}
-      </View>
-      <View style={{ marginTop: 20 }}><Button title="Add Google account" icon="add-circle-outline" accent={accents.storage} onPress={add} /></View>
     </Overlay>
   );
 }
@@ -338,6 +550,275 @@ export function AiScreen({ onClose }: { onClose: () => void }) {
         <Row icon="bar-chart-outline" color={ACCENT} title="Share reminders & money summary" sub="Lets Laddu answer about your day and dues. Passwords and files are never shared." right={<Toggle value={settings.aiShareContext} onChange={(v) => setSettings({ aiShareContext: v })} />} last />
       </Card>
       <T v="small" style={{ marginTop: 14, marginHorizontal: 6, lineHeight: 18, fontSize: 12.5 }}>Your key is stored in the phone's secure store and sent only to {p.name}. Because the key lives on this device, keep this app for personal use only.</T>
+    </Overlay>
+  );
+}
+
+// ================= Telegram Cloud Storage =================
+export function TelegramScreen({ onClose }: { onClose: () => void }) {
+  const toast = useUI((s) => s.showToast);
+  const { channelInfo, ensureChannel, refreshChannelInfo, syncFromChannel, syncing } = useCloudStorage();
+  const [status, setStatus] = useState<TelegramAuthStatus | null>(null);
+  const [account, setAccount] = useState<TelegramAccount | null>(null);
+  const [apiId, setApiId] = useState('');
+  const [apiHash, setApiHash] = useState('');
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function refreshStatus() {
+    if (Platform.OS !== 'android') {
+      setStatus({ state: 'unsupported', authorized: false, nativeLibraryReady: false, detail: 'Telegram TDLib requires Android.' });
+      return;
+    }
+    try {
+      const s = await telegramStorage.getStatus();
+      setStatus(s);
+      if (s.authorized) {
+        setAccount(await telegramStorage.getAccountInfo().catch(() => null));
+        await refreshChannelInfo();
+      } else {
+        setAccount(null);
+      }
+    } catch {
+      setStatus({ state: 'unavailable', authorized: false, nativeLibraryReady: false, detail: 'TDLib runtime unavailable.' });
+    }
+  }
+
+  useEffect(() => {
+    void refreshStatus();
+    const sub = telegramStorage.onAuthUpdate(() => { void refreshStatus(); });
+    return () => sub.remove();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function waitState(targets: string[]) {
+    let s = await telegramStorage.getStatus();
+    for (let i = 0; i < 40 && !targets.includes(s.state); i += 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      s = await telegramStorage.getStatus();
+    }
+    setStatus(s);
+    return s;
+  }
+
+  async function saveApiConfig() {
+    const id = Number(apiId.trim());
+    if (!Number.isInteger(id) || id <= 0) return toast('Enter a valid numeric API ID.', 'error');
+    if (!/^[\da-f]{32}$/i.test(apiHash.trim())) return toast('API Hash must be 32 hex characters.', 'error');
+    setBusy(true);
+    try {
+      await telegramStorage.configure(id, apiHash.trim());
+      setApiHash('');
+      const s = await waitState(['waitPhoneNumber', 'ready']);
+      if (s.authorized) setAccount(await telegramStorage.getAccountInfo().catch(() => null));
+      toast('Telegram API credentials saved securely.', 'ok');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not configure TDLib.', 'error');
+    } finally { setBusy(false); }
+  }
+
+  async function submitPhone() {
+    const p = phone.trim();
+    if (!/^\+[1-9]\d{6,14}$/.test(p)) return toast('Enter phone number with + and country code.', 'error');
+    setBusy(true);
+    try {
+      await telegramStorage.submitPhone(p);
+      await waitState(['waitCode', 'waitPassword', 'ready']);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not send phone number.', 'error');
+    } finally { setBusy(false); }
+  }
+
+  async function submitCode() {
+    if (!code.trim()) return;
+    setBusy(true);
+    try {
+      await telegramStorage.submitCode(code.trim());
+      setCode('');
+      const s = await waitState(['waitPassword', 'ready']);
+      if (s.authorized) await refreshStatus();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Verification code failed.', 'error');
+    } finally { setBusy(false); }
+  }
+
+  async function submitPassword() {
+    if (!password) return;
+    setBusy(true);
+    try {
+      await telegramStorage.submitPassword(password);
+      setPassword('');
+      const s = await waitState(['ready']);
+      if (s.authorized) await refreshStatus();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Two-step password failed.', 'error');
+    } finally { setBusy(false); }
+  }
+
+  async function runConnectionTest() {
+    setBusy(true);
+    setTestResult(null);
+    try {
+      const s = await telegramStorage.getStatus();
+      if (!s.nativeLibraryReady) throw new Error('TDLib Android native runtime is missing in this build.');
+      if (!s.authorized) throw new Error('Telegram login is not authorized yet.');
+      const me = await telegramStorage.getAccountInfo();
+      setAccount(me);
+      const ch = await ensureChannel();
+      setTestResult({
+        ok: true,
+        text: `Connected as ${[me.firstName, me.lastName].filter(Boolean).join(' ')} · ${ch.title} (${ch.isPrivate !== false ? 'Private' : 'Channel'}) ready.`,
+      });
+      toast('Telegram connection verified.', 'ok');
+    } catch (e) {
+      setTestResult({ ok: false, text: e instanceof Error ? e.message : 'Telegram connection failed.' });
+      toast(e instanceof Error ? e.message : 'Connection test failed.', 'error');
+    } finally { setBusy(false); }
+  }
+
+  const state = status?.state ?? 'loading';
+
+  return (
+    <Overlay title="Telegram Cloud" onClose={onClose}>
+      <Card pad={16} r={22} tint={status?.authorized ? colors.success : '#168ACD'}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ width: 44, height: 44, borderRadius: 15, backgroundColor: withAlpha(status?.authorized ? colors.success : '#168ACD', 0.14), alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="paper-plane" size={22} color={status?.authorized ? colors.success : '#168ACD'} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <T v="h3">{status?.authorized ? 'Telegram Authorized' : 'Telegram Not Connected'}</T>
+            <T v="small">{account ? `${[account.firstName, account.lastName].filter(Boolean).join(' ')} (${account.phoneNumber})` : status?.detail || 'Checking TDLib status…'}</T>
+          </View>
+        </View>
+        {testResult && (
+          <View style={{ marginTop: 12, borderRadius: 14, padding: 12, backgroundColor: withAlpha(testResult.ok ? colors.success : colors.danger, 0.12), flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Ionicons name={testResult.ok ? 'checkmark-circle' : 'close-circle'} size={20} color={testResult.ok ? colors.success : colors.danger} />
+            <T v="small" c={testResult.ok ? colors.success : colors.danger} style={{ flex: 1, fontWeight: '700' }}>{testResult.text}</T>
+          </View>
+        )}
+        <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+          <View style={{ flex: 1 }}><Button title="Test Connection" icon="pulse-outline" small loading={busy} onPress={() => void runConnectionTest()} accent="#168ACD" /></View>
+          {status?.authorized && (
+            <View style={{ flex: 1 }}>
+              <Button
+                title="Retrieve All"
+                icon="cloud-download-outline"
+                small
+                variant="soft"
+                loading={syncing || busy}
+                onPress={async () => {
+                  setBusy(true);
+                  try {
+                    const r = await retrieveAllFromTelegram();
+                    toast(`Retrieved ${r.filesCount} files (${formatBytes(r.totalBytes)}), ${r.vaultCount} passwords & ${r.moneyCount} money records.`);
+                  } catch (e) {
+                    toast(e instanceof Error ? e.message : 'Retrieve failed.', 'error');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                accent="#168ACD"
+              />
+            </View>
+          )}
+        </View>
+        {status?.authorized && (
+          <View style={{ marginTop: 10 }}>
+            <Button
+              title="Back up All (Files + Passwords + Money)"
+              icon="cloud-upload-outline"
+              small
+              variant="soft"
+              loading={busy}
+              onPress={async () => {
+                setBusy(true);
+                try {
+                  const r = await performCommonBackup();
+                  toast(`Backed up ${r.vaultCount} passwords, ${r.moneyCount} money, ${r.tasksCount} reminders & ${r.filesCount} files.`);
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : 'Backup failed.', 'error');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              accent="#3B4FF5"
+            />
+          </View>
+        )}
+      </Card>
+
+      {status?.authorized && (
+        <>
+          <SectionTitle>Private Storage Channel</SectionTitle>
+          <Card pad={16} r={22}>
+            <T v="h3">{channelInfo?.title || 'PattuVault Storage'}</T>
+            <T v="small" style={{ marginTop: 4 }}>
+              {channelInfo?.ready
+                ? `Private channel active · ${channelInfo.isPrivate !== false ? 'No public access' : 'Check privacy'} · ${channelInfo.memberCount ?? 1} member`
+                : 'Channel not connected yet. Tap below to create or reconnect PattuVault Storage.'}
+            </T>
+            <View style={{ marginTop: 12 }}>
+              <Button title={channelInfo?.ready ? 'Verify PattuVault Storage' : 'Connect PattuVault Storage'} icon="lock-closed-outline" small variant="soft" accent="#168ACD" onPress={() => void ensureChannel().then(() => toast('PattuVault Storage ready.')).catch((e) => toast(e.message, 'error'))} />
+            </View>
+          </Card>
+          <View style={{ marginTop: 20 }}>
+            <Button
+              title="Disconnect Telegram session"
+              variant="danger"
+              icon="log-out-outline"
+              onPress={() => {
+                Alert.alert('Disconnect Telegram?', 'This logs out the local TDLib session on this device. Files already in your PattuVault Storage channel stay safe in Telegram.', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Disconnect', style: 'destructive', onPress: async () => { await telegramStorage.logout(); await refreshStatus(); toast('Telegram disconnected.'); } },
+                ]);
+              }}
+            />
+          </View>
+        </>
+      )}
+
+      {!status?.authorized && status?.nativeLibraryReady !== false && (
+        <>
+          <SectionTitle>Telegram Login & API Config</SectionTitle>
+          {(state === 'not_configured' || state === 'waitTdlibParameters' || state === 'loading') && (
+            <Card pad={16} r={22}>
+              <T v="small" style={{ marginBottom: 12 }}>Telegram requires API ID and API Hash before requesting phone verification. Credentials are encrypted in Android Keystore and never logged.</T>
+              <Field label="API ID" value={apiId} onChangeText={setApiId} keyboardType="number-pad" placeholder="Telegram API ID" />
+              <Field label="API Hash" value={apiHash} onChangeText={setApiHash} secure placeholder="32-character API hash" autoCapitalize="none" />
+              <Button title="Save API & Continue" onPress={() => void saveApiConfig()} loading={busy} disabled={!apiId || !apiHash} accent="#168ACD" />
+            </Card>
+          )}
+          {state === 'waitPhoneNumber' && (
+            <Card pad={16} r={22}>
+              <Field label="Phone number" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+919876543210" />
+              <Button title="Send Verification Code" onPress={() => void submitPhone()} loading={busy} disabled={!phone.trim()} accent="#168ACD" />
+            </Card>
+          )}
+          {state === 'waitCode' && (
+            <Card pad={16} r={22}>
+              <T v="small" style={{ marginBottom: 10 }}>
+                {status?.codeType === 'authenticationCodeTypeSms' ? 'Enter the SMS code sent by Telegram.' : 'Enter the verification code sent to your Telegram app.'}
+              </T>
+              <Field label="Verification code" value={code} onChangeText={setCode} keyboardType="number-pad" placeholder="Code" />
+              <Button title="Verify Code" onPress={() => void submitCode()} loading={busy} disabled={!code.trim()} accent="#168ACD" />
+              {status?.nextCodeType === 'authenticationCodeTypeSms' && (
+                <View style={{ marginTop: 10 }}>
+                  <Button title="Request SMS Code" variant="soft" small onPress={() => void telegramStorage.resendCode().then(() => waitState(['waitCode'])).catch((e) => toast(e.message, 'error'))} accent="#168ACD" />
+                </View>
+              )}
+            </Card>
+          )}
+          {state === 'waitPassword' && (
+            <Card pad={16} r={22}>
+              <T v="small" style={{ marginBottom: 10 }}>Enter your Telegram two-step verification password (separate from your PattuVault PIN).</T>
+              <Field label="Telegram password" value={password} onChangeText={setPassword} secure autoCapitalize="none" />
+              <Button title="Verify Password" onPress={() => void submitPassword()} loading={busy} disabled={!password} accent="#168ACD" />
+            </Card>
+          )}
+        </>
+      )}
     </Overlay>
   );
 }

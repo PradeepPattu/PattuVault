@@ -3,9 +3,11 @@ import { create } from 'zustand';
 import { newKeyB64, openWithKey, sealWithKey, uid } from '../lib/crypto';
 import { nextOccurrence } from '../lib/format';
 import { cancelNotification, rescheduleAll, scheduleTask } from '../services/notifications';
-import { disconnectAccount } from '../services/google';
 import { KEYS, secure } from '../services/secure';
-import { BackupData, DriveAccount, MoneyEntry, MoneyPayment, Profile, Settings, Task, VaultEntry } from '../types';
+import { telegramStorage } from '../services/telegram';
+import { syncHomeWidgets } from '../services/widgetBridge';
+import { BackupData, MoneyEntry, MoneyPayment, Profile, Settings, Task, VaultEntry } from '../types';
+import { useCloudStorage } from './cloudStorage';
 
 const PLAIN_KEY = 'pv.data.v1';
 const VAULT_KEY = 'pv.vault.v1';
@@ -23,7 +25,7 @@ export const defaultSettings: Settings = {
 
 export type Phase = 'boot' | 'onboarding' | 'locked' | 'ready';
 
-export type TaskInput = Pick<Task, 'title' | 'category' | 'dueAt' | 'recurrence'> & Partial<Pick<Task, 'note' | 'phone' | 'contactName'>>;
+export type TaskInput = Pick<Task, 'title' | 'category' | 'dueAt' | 'recurrence'> & Partial<Pick<Task, 'note' | 'phone' | 'contactName' | 'alarm'>>;
 export type MoneyInput = Pick<MoneyEntry, 'person' | 'kind' | 'amount' | 'date'> & Partial<Pick<MoneyEntry, 'dueDate' | 'note'>>;
 export type VaultInput = Pick<VaultEntry, 'title' | 'username' | 'password' | 'category'> & Partial<Pick<VaultEntry, 'url' | 'notes' | 'favorite'>>;
 
@@ -33,12 +35,11 @@ interface AppState {
   tasks: Task[];
   money: MoneyEntry[];
   vault: VaultEntry[];
-  accounts: DriveAccount[];
   settings: Settings;
-  revision: number; // bumps on every user-data change (drives auto-backup)
+  revision: number;
 
   init: () => Promise<void>;
-  completeOnboarding: (profile: Profile, accounts: DriveAccount[], settings: Partial<Settings>) => Promise<void>;
+  completeOnboarding: (profile: Profile, settings: Partial<Settings>) => Promise<void>;
   lock: () => void;
   unlock: () => void;
   wipeAll: () => Promise<void>;
@@ -59,12 +60,10 @@ interface AppState {
   deleteVault: (id: string) => void;
   importVault: (items: VaultInput[]) => number;
 
-  upsertAccount: (a: DriveAccount) => void;
-  removeAccount: (id: string) => Promise<void>;
-  markReauth: (id: string, v: boolean) => void;
   setProfileName: (name: string) => void;
+  setProfilePicture: (picture?: string) => void;
   setSettings: (s: Partial<Settings>) => void;
-  setLastBackup: (at: string, email: string) => void;
+  setLastBackup: (at: string, label: string) => void;
 
   snapshot: () => BackupData;
   applyBackup: (d: BackupData) => Promise<void>;
@@ -74,7 +73,13 @@ export const useApp = create<AppState>((set, get) => {
   const bump = (p: Partial<AppState>) => set({ ...p, revision: get().revision + 1 } as Partial<AppState>);
 
   return {
-    phase: 'boot', profile: null, tasks: [], money: [], vault: [], accounts: [], settings: defaultSettings, revision: 0,
+    phase: 'boot',
+    profile: null,
+    tasks: [],
+    money: [],
+    vault: [],
+    settings: defaultSettings,
+    revision: 0,
 
     async init() {
       try {
@@ -85,36 +90,62 @@ export const useApp = create<AppState>((set, get) => {
         const key = await secure.get(KEYS.vaultKey);
         if (blob && key) {
           try { vault = openWithKey<VaultEntry[]>(blob, key); }
-          catch { await AsyncStorage.setItem(VAULT_KEY + '.unreadable', blob); } // never destroy data we cannot read
+          catch { await AsyncStorage.setItem(VAULT_KEY + '.unreadable', blob); }
         }
         if (plain?.profile && (await secure.get(KEYS.pin))) {
           set({
-            profile: plain.profile, tasks: plain.tasks ?? [], money: plain.money ?? [], accounts: plain.accounts ?? [],
+            profile: { ...plain.profile, authProvider: 'telegram' },
+            tasks: plain.tasks ?? [],
+            money: plain.money ?? [],
             settings: { ...defaultSettings, ...plain.settings, aiModels: { ...defaultSettings.aiModels, ...plain.settings?.aiModels } },
-            vault, phase: 'locked',
+            vault,
+            phase: 'locked',
           });
-          // Rebuild alarms so reminders survive reboots, restores and OS cleanups.
           rescheduleAll(get().tasks).then((ids) => set({ tasks: get().tasks.map((t) => ({ ...t, notifId: ids[t.id] })) })).catch(() => {});
-        } else set({ phase: 'onboarding' });
-      } catch { set({ phase: 'onboarding' }); }
+          void useCloudStorage.getState().hydrate();
+        } else {
+          void useCloudStorage.getState().hydrate();
+          set({ phase: 'onboarding' });
+        }
+      } catch {
+        set({ phase: 'onboarding' });
+      }
       startPersistence();
     },
 
-    async completeOnboarding(profile, accounts, settings) {
+    async completeOnboarding(profile, settings) {
       if (!(await secure.get(KEYS.vaultKey))) await secure.set(KEYS.vaultKey, newKeyB64());
-      set({ profile, accounts, settings: { ...get().settings, ...settings }, phase: 'ready' });
+      set({ profile, settings: { ...get().settings, ...settings }, phase: 'ready' });
       set({ revision: get().revision + 1 });
     },
-    lock: () => { if (get().phase === 'ready') set({ phase: 'locked' }); },
-    unlock: () => set({ phase: 'ready' }),
+
+    lock: () => {
+      if (get().phase === 'ready') {
+        set({ phase: 'locked' });
+        const s = get();
+        syncHomeWidgets(s.tasks, s.money, true, useCloudStorage.getState().files);
+      }
+    },
+    unlock: () => {
+      set({ phase: 'ready' });
+      const s = get();
+      syncHomeWidgets(s.tasks, s.money, false, useCloudStorage.getState().files);
+    },
 
     async wipeAll() {
-      for (const a of get().accounts) await disconnectAccount(a.id).catch(() => {});
+      await telegramStorage.logout().catch(() => {});
+      await useCloudStorage.getState().resetAll().catch(() => {});
       await rescheduleAll([]);
-      await Promise.all([secure.del(KEYS.pin), secure.del(KEYS.lock), secure.del(KEYS.vaultKey), secure.del(KEYS.backupPass), secure.del(KEYS.backupKey),
-        ...['gemini', 'openai', 'anthropic'].map((p) => secure.del(KEYS.ai(p)))]);
-      await AsyncStorage.multiRemove([PLAIN_KEY, VAULT_KEY, 'pv.laddu.chat']);
-      set({ profile: null, tasks: [], money: [], vault: [], accounts: [], settings: defaultSettings, phase: 'onboarding', revision: 0 });
+      await Promise.all([
+        secure.del(KEYS.pin),
+        secure.del(KEYS.lock),
+        secure.del(KEYS.vaultKey),
+        secure.del(KEYS.backupPass),
+        secure.del(KEYS.backupKey),
+        ...['gemini', 'openai', 'anthropic'].map((p) => secure.del(KEYS.ai(p))),
+      ]);
+      await AsyncStorage.multiRemove([PLAIN_KEY, VAULT_KEY, 'pv.laddu.chat', 'pv.laddu.chat.v2']);
+      set({ profile: null, tasks: [], money: [], vault: [], settings: defaultSettings, phase: 'onboarding', revision: 0 });
     },
 
     async addTask(i) {
@@ -126,7 +157,7 @@ export const useApp = create<AppState>((set, get) => {
     async updateTask(id, i) {
       const old = get().tasks.find((t) => t.id === id);
       if (!old) return;
-      await cancelNotification(old.notifId);
+      await cancelNotification(old.notifId, id);
       const t: Task = { ...old, ...i, updatedAt: now() };
       t.notifId = await scheduleTask(t);
       bump({ tasks: get().tasks.map((x) => (x.id === id ? t : x)) });
@@ -134,7 +165,7 @@ export const useApp = create<AppState>((set, get) => {
     async toggleTask(id) {
       const old = get().tasks.find((t) => t.id === id);
       if (!old) return;
-      await cancelNotification(old.notifId);
+      await cancelNotification(old.notifId, id);
       let t: Task;
       if (!old.done && old.recurrence !== 'none') t = { ...old, dueAt: nextOccurrence(old.dueAt, old.recurrence), updatedAt: now() };
       else t = { ...old, done: !old.done, doneAt: !old.done ? now() : undefined, updatedAt: now() };
@@ -143,7 +174,7 @@ export const useApp = create<AppState>((set, get) => {
     },
     async deleteTask(id) {
       const old = get().tasks.find((t) => t.id === id);
-      await cancelNotification(old?.notifId);
+      await cancelNotification(old?.notifId, id);
       bump({ tasks: get().tasks.filter((t) => t.id !== id) });
     },
 
@@ -167,28 +198,55 @@ export const useApp = create<AppState>((set, get) => {
       return fresh.length;
     },
 
-    upsertAccount(a) {
-      const list = get().accounts;
-      const exists = list.some((x) => x.id === a.id);
-      const next = exists ? list.map((x) => (x.id === a.id ? { ...x, ...a, primary: x.primary, needsReauth: false } : x)) : [...list, { ...a, primary: list.length === 0 }];
-      set({ accounts: next });
-    },
-    async removeAccount(id) {
-      await disconnectAccount(id);
-      const rest = get().accounts.filter((a) => a.id !== id);
-      if (rest.length && !rest.some((a) => a.primary)) rest[0] = { ...rest[0], primary: true };
-      set({ accounts: rest });
-    },
-    markReauth: (id, v) => set({ accounts: get().accounts.map((a) => (a.id === id ? { ...a, needsReauth: v } : a)) }),
     setProfileName(name) { const p = get().profile; if (p) bump({ profile: { ...p, name } }); },
-    setSettings: (s) => set({ settings: { ...get().settings, ...s } }),
-    setLastBackup: (at, email) => set({ settings: { ...get().settings, lastBackupAt: at, lastBackupEmail: email } }),
+    setProfilePicture(picture) { const p = get().profile; if (p) bump({ profile: { ...p, picture } }); },
+    setSettings: (s) => bump({ settings: { ...get().settings, ...s } }),
+    setLastBackup: (at, label) => set({ settings: { ...get().settings, lastBackupAt: at, lastBackupEmail: label } }),
 
-    snapshot: () => ({ format: 'PATTUVAULT_BACKUP', version: 2, createdAt: now(), profileName: get().profile?.name ?? '', tasks: get().tasks, money: get().money, vault: get().vault }),
+    snapshot: () => ({
+      format: 'PATTUVAULT_BACKUP',
+      version: 3,
+      createdAt: now(),
+      profileName: get().profile?.name ?? '',
+      tasks: get().tasks,
+      money: get().money,
+      vault: get().vault,
+      folders: useCloudStorage.getState().folders.map((f) => ({
+        id: f.id,
+        name: f.name,
+        parentId: f.parentId,
+        scope: f.scope,
+        createdAt: f.createdAt,
+        favorite: f.favorite,
+      })),
+      settings: {
+        aiProvider: get().settings.aiProvider,
+        aiModels: get().settings.aiModels,
+        aiShareContext: get().settings.aiShareContext,
+        lockTimeoutSec: get().settings.lockTimeoutSec,
+        blockScreenshots: get().settings.blockScreenshots,
+        autoBackup: get().settings.autoBackup,
+      },
+    }),
+
     async applyBackup(d) {
       const tasks = d.tasks.map((t) => ({ ...t, notifId: undefined }));
       set({ tasks, money: d.money, vault: d.vault, revision: get().revision + 1 });
-      if (d.profileName && get().profile) set({ profile: { ...get().profile!, name: d.profileName } });
+      if (d.profileName && get().profile) {
+        set({ profile: { ...get().profile!, name: d.profileName } });
+      }
+      if (d.settings) {
+        set({
+          settings: {
+            ...get().settings,
+            ...d.settings,
+            aiModels: { ...get().settings.aiModels, ...d.settings.aiModels },
+          },
+        });
+      }
+      if (Array.isArray(d.folders) && d.folders.length) {
+        await useCloudStorage.getState().restoreFolders(d.folders);
+      }
       const ids = await rescheduleAll(tasks);
       set({ tasks: get().tasks.map((t) => ({ ...t, notifId: ids[t.id] })) });
     },
@@ -205,14 +263,14 @@ function startPersistence() {
   const flush = async () => {
     const s = useApp.getState();
     if (s.phase === 'boot' || s.phase === 'onboarding' || !s.profile) return;
-    await AsyncStorage.setItem(PLAIN_KEY, JSON.stringify({ profile: s.profile, tasks: s.tasks, money: s.money, accounts: s.accounts, settings: s.settings }));
+    await AsyncStorage.setItem(PLAIN_KEY, JSON.stringify({ profile: s.profile, tasks: s.tasks, money: s.money, settings: s.settings }));
+    syncHomeWidgets(s.tasks, s.money, s.phase === 'locked', useCloudStorage.getState().files);
     if (s.vault !== lastVault) {
       const key = await secure.get(KEYS.vaultKey);
       if (key) { await AsyncStorage.setItem(VAULT_KEY, sealWithKey(s.vault, key)); lastVault = s.vault; }
     }
   };
   useApp.subscribe(() => { if (timer) clearTimeout(timer); timer = setTimeout(() => { flush().catch(() => {}); }, 250); });
-  // Flush immediately when the app is backgrounded (wired in App.tsx via flushNow).
   (globalThis as any).__pvFlush = flush;
 }
 export const flushNow = async () => { await (globalThis as any).__pvFlush?.(); };

@@ -1,1 +1,0 @@
-Copy android/app/src/main/res/layout/pv_widget_glass.xml into the same path in your existing PattuVault project. This adds the missing widget TextView IDs used by WidgetRenderer.kt while retaining the existing root/background/title/subtitle/footer IDs. No other project files are included or changed.

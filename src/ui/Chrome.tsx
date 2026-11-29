@@ -9,28 +9,32 @@ import { useUI } from '../state/ui';
 import { ACCENT, colors, shadow, withAlpha } from '../theme';
 import { Avatar, IconButton, IconName, T } from './kit';
 
-// ---------- page scaffold: menu (left) · large title · profile (right) ----------
-export function Page({ title, subtitle, accent = ACCENT, children, onRefresh, refreshing, headerRight }: { title: string; subtitle?: string; accent?: string; children: ReactNode; onRefresh?: () => void; refreshing?: boolean; headerRight?: ReactNode }) {
+// ---------- page scaffold: grid/back (left) · large title · actions/profile (right) ----------
+export function Page({ title, subtitle, accent = ACCENT, children, onRefresh, refreshing, headerRight, headerLeft, hideAvatar }: { title?: string; subtitle?: string; accent?: string; children: ReactNode; onRefresh?: () => void; refreshing?: boolean; headerRight?: ReactNode; headerLeft?: ReactNode; hideAvatar?: boolean }) {
   const insets = useSafeAreaInsets();
   const profile = useApp((s) => s.profile);
   const { setDrawer, push } = useUI();
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} overScrollMode="always" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
       refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={accent} colors={[accent]} progressViewOffset={insets.top + 10} /> : undefined}
-      contentContainerStyle={{ paddingTop: insets.top + 10, paddingHorizontal: 20, paddingBottom: insets.bottom + 140 }}>
+      contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + 10, paddingHorizontal: 20, paddingBottom: insets.bottom + 140 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <IconButton icon="menu" onPress={() => setDrawer(true)} />
+        {headerLeft ?? <IconButton icon="grid-outline" onPress={() => setDrawer(true)} />}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           {headerRight}
-          <Pressable onPress={() => push('profile')} style={[{ borderRadius: 24, borderWidth: 2, borderColor: '#fff' }, shadow(0.15, 14, 5)]} accessibilityLabel="Profile">
-            <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={42} accent={accent} />
-          </Pressable>
+          {!hideAvatar && (
+            <Pressable onPress={() => push('profile')} style={[{ borderRadius: 24, borderWidth: 2, borderColor: '#fff' }, shadow(0.15, 14, 5)]} accessibilityLabel="Profile">
+              <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={42} accent={accent} />
+            </Pressable>
+          )}
         </View>
       </View>
-      <View style={{ marginTop: 22, marginBottom: 6, paddingHorizontal: 4 }}>
-        <T v="hero">{title}</T>
-        {subtitle ? <T v="small" style={{ marginTop: 4, fontSize: 14.5 }}>{subtitle}</T> : null}
-      </View>
+      {title ? (
+        <View style={{ marginTop: 22, marginBottom: 6, paddingHorizontal: 4 }}>
+          <T v="hero">{title}</T>
+          {subtitle ? <T v="small" style={{ marginTop: 4, fontSize: 14.5 }}>{subtitle}</T> : null}
+        </View>
+      ) : null}
       {children}
     </ScrollView>
   );

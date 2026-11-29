@@ -1,10 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Notifications from 'expo-notifications';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, Linking, Pressable, View } from 'react-native';
+import { Alert, Animated, Linking, Platform, Pressable, Switch, View } from 'react-native';
 import { whenStr, dateStr, sameDay } from '../lib/format';
-import { setupNotifications } from '../services/notifications';
-import { useApp } from '../state/store';
+import { rescheduleAll, setupNotifications } from '../services/notifications';
+import { telegramStorage } from '../services/telegram';
+import { syncHomeWidgets } from '../services/widgetBridge';
+import { useCloudStorage } from '../state/cloudStorage';
+import { flushNow, useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { accents, colors, withAlpha } from '../theme';
 import { Recurrence, Task, TaskCategory } from '../types';
@@ -39,7 +42,23 @@ export function Tasks() {
   const [view, setView] = useState<View_>('upcoming');
   const [editing, setEditing] = useState<Task | 'new' | null>(null);
   const [perm, setPerm] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   useEffect(() => { Notifications.getPermissionsAsync().then((p) => setPerm(p.granted)); }, []);
+
+  async function onRefresh() {
+    setRefreshing(true);
+    try {
+      const p = await Notifications.getPermissionsAsync();
+      setPerm(p.granted);
+      await rescheduleAll(useApp.getState().tasks).catch(() => {});
+      await flushNow().catch(() => {});
+      const s = useApp.getState();
+      syncHomeWidgets(s.tasks, s.money, s.phase === 'locked', useCloudStorage.getState().files);
+      toast('Reminders & alarms refreshed.', 'ok');
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const now = Date.now();
   const { upcoming, overdue, done } = useMemo(() => {
@@ -64,7 +83,7 @@ export function Tasks() {
   }, [list]);
 
   return (
-    <Page title="Reminders" subtitle={upcoming.length ? `${upcoming.length} coming up` : 'Nothing pending'} accent={A}>
+    <Page title="Reminders" subtitle={upcoming.length ? `${upcoming.length} coming up` : 'Nothing pending'} accent={A} onRefresh={() => void onRefresh()} refreshing={refreshing}>
       {!perm && (
         <Card tint={A} pad={14} r={22} style={{ marginTop: 14 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -97,6 +116,7 @@ export function Tasks() {
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
                         <Ionicons name={c.icon} size={13} color={c.color} />
                         <T v="small" c={late ? colors.danger : colors.ink2} style={{ fontWeight: '600', fontSize: 12.5 }}>{whenStr(t.dueAt)}{t.contactName ? ` · ${t.contactName}` : ''}</T>
+                        {t.alarm ? <Ionicons name="alarm" size={14} color="#FF6B35" /> : null}
                         {t.recurrence !== 'none' && <Ionicons name="repeat" size={14} color={colors.muted} />}
                       </View>
                     </View>
@@ -128,6 +148,7 @@ function TaskSheet({ task, onClose, onDelete }: { task: Task | 'new' | null; onC
   const [phone, setPhone] = useState('');
   const [when, setWhen] = useState<Date>(nextHour());
   const [rec, setRec] = useState<Recurrence>('none');
+  const [alarm, setAlarm] = useState(false);
   const [note, setNote] = useState('');
   const [cname, setCname] = useState('');
   const [picking, setPicking] = useState(false);
@@ -135,15 +156,34 @@ function TaskSheet({ task, onClose, onDelete }: { task: Task | 'new' | null; onC
   const key = task === null ? 'x' : e ? e.id : 'new';
   if (task !== null && last.current !== key) {
     last.current = key;
-    setTitle(e?.title ?? ''); setCat(e?.category ?? 'general'); setPhone(e?.phone ?? ''); setCname(e?.contactName ?? ''); setWhen(e ? new Date(e.dueAt) : nextHour()); setRec(e?.recurrence ?? 'none'); setNote(e?.note ?? '');
+    setTitle(e?.title ?? ''); setCat(e?.category ?? 'general'); setPhone(e?.phone ?? ''); setCname(e?.contactName ?? ''); setWhen(e ? new Date(e.dueAt) : nextHour()); setRec(e?.recurrence ?? 'none'); setAlarm(!!e?.alarm); setNote(e?.note ?? '');
   }
   if (task === null && last.current !== 'x') last.current = 'x';
+
+  async function toggleAlarm(next: boolean) {
+    setAlarm(next);
+    if (next && Platform.OS === 'android') {
+      try {
+        const ok = await telegramStorage.checkExactAlarmPermission();
+        if (!ok) {
+          Alert.alert(
+            'Allow exact alarms?',
+            'Android needs "Alarms & reminders" permission so this real alarm rings at the exact second.',
+            [
+              { text: 'Not now', style: 'cancel' },
+              { text: 'Allow in Settings', onPress: () => void telegramStorage.openExactAlarmSettings().catch(() => {}) },
+            ]
+          );
+        }
+      } catch { /* ignore */ }
+    }
+  }
 
   async function save() {
     if (title.trim().length < 1) return toast('Add a title.', 'error');
     if (cat === 'call' && phone && !/^[+\d][\d\s-]{5,}$/.test(phone.trim())) return toast('Enter a valid phone number.', 'error');
     if (!e && when.getTime() < Date.now() - 60_000) return toast('Pick a time in the future.', 'error');
-    const data = { title: title.trim(), category: cat, phone: cat === 'call' ? phone.trim() || undefined : undefined, contactName: cat === 'call' ? cname || undefined : undefined, dueAt: when.toISOString(), recurrence: rec, note: note.trim() || undefined };
+    const data = { title: title.trim(), category: cat, phone: cat === 'call' ? phone.trim() || undefined : undefined, contactName: cat === 'call' ? cname || undefined : undefined, dueAt: when.toISOString(), recurrence: rec, alarm, note: note.trim() || undefined };
     if (e) await updateTask(e.id, data); else await addTask(data);
     onClose();
   }
@@ -164,6 +204,21 @@ function TaskSheet({ task, onClose, onDelete }: { task: Task | 'new' | null; onC
       </View>
       <T v="cap" style={{ marginBottom: 8, marginLeft: 4 }}>REPEAT</T>
       <View style={{ marginBottom: 16 }}><Chips accent={A} value={rec} onChange={setRec} options={[{ key: 'none', label: 'Never' }, { key: 'daily', label: 'Daily' }, { key: 'weekly', label: 'Weekly' }, { key: 'monthly', label: 'Monthly' }]} /></View>
+
+      <T v="cap" style={{ marginBottom: 8, marginLeft: 4 }}>ALARM OPTION</T>
+      <Card pad={14} r={18} tint={alarm ? '#FF6B35' : undefined} style={{ marginBottom: 16 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <IconBadge icon={alarm ? 'alarm' : 'notifications-outline'} color={alarm ? '#FF6B35' : A} size={40} />
+          <View style={{ flex: 1 }}>
+            <T v="h3">Ring real alarm at this time?</T>
+            <T v="small" style={{ marginTop: 2 }}>
+              {alarm ? 'Rings aloud with alarm tone, vibration & lockscreen Dismiss/Snooze' : 'Off — sends a normal reminder notification'}
+            </T>
+          </View>
+          <Switch value={alarm} onValueChange={(v) => void toggleAlarm(v)} trackColor={{ true: '#FF6B35', false: 'rgba(15,23,42,0.16)' }} thumbColor="#fff" />
+        </View>
+      </Card>
+
       <Field label="Note" value={note} onChangeText={setNote} placeholder="Optional" multiline accent={A} />
       <ContactPicker visible={picking} needPhone accent={A} onClose={() => setPicking(false)} onPick={(c) => { setPhone(c.phone ?? ''); setCname(c.name); if (!title.trim()) setTitle(`Call ${c.name}`); }} />
     </Sheet>
