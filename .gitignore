@@ -28,3 +28,5 @@ tools/tdlib-src/
 *.ui-fix-backup
 *.before-performance-preview
 *.before-sdk54
+
+*.apk
