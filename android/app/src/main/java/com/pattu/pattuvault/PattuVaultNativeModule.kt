@@ -1,18 +1,33 @@
 package com.pattu.pattuvault
 
+import android.Manifest
 import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.util.Size
+import android.webkit.MimeTypeMap
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
@@ -21,6 +36,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.facebook.react.modules.core.PermissionAwareActivity
+import com.facebook.react.modules.core.PermissionListener
 import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -36,9 +53,12 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class PattuVaultNativeModule(private val context: ReactApplicationContext) :
-  ReactContextBaseJavaModule(context), ActivityEventListener {
+  ReactContextBaseJavaModule(context), ActivityEventListener, PermissionListener {
   private var voicePromise: Promise? = null
   private var folderTreePromise: Promise? = null
+  private var permPromise: Promise? = null
+  private var tts: TextToSpeech? = null
+  private var ttsReady = false
   private val ioPool = Executors.newFixedThreadPool(3)
   private val thumbPool = Executors.newSingleThreadExecutor()
 
@@ -129,7 +149,10 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun startVoiceRecognition(promise: Promise) {
+  fun startVoiceRecognition(promise: Promise) = startVoiceRecognitionWithLang("", promise)
+
+  @ReactMethod
+  fun startVoiceRecognitionWithLang(languageTag: String, promise: Promise) {
     // Use the Java getter explicitly; avoid Kotlin synthetic-property resolution differences.
     val activity: Activity? = context.getCurrentActivity()
     if (activity == null) {
@@ -143,7 +166,11 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
 
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Laddu")
+      putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Laddu (Tamil / English)")
+      if (languageTag.isNotBlank()) {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+      }
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
     }
@@ -783,6 +810,803 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
     }
   }
 
+  private fun permPrefs() = context.getSharedPreferences("pattuvault_perms", Context.MODE_PRIVATE)
+
+  private fun evalSinglePerm(perm: String, askedKey: String): Pair<String, Boolean> {
+    val granted = ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    if (granted) return "granted" to true
+    val activity = context.getCurrentActivity()
+    val asked = permPrefs().getBoolean(askedKey, false)
+    val rationale = activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, perm) } ?: true
+    if (asked && !rationale) return "permanently_denied" to false
+    return "denied" to true
+  }
+
+  private fun hasAccessibleMediaRows(contentUri: Uri): Boolean {
+    return try {
+      context.contentResolver.query(
+        contentUri,
+        arrayOf(MediaStore.MediaColumns._ID),
+        null,
+        null,
+        null
+      )?.use { it.count > 0 } ?: false
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun mediaStatusMap(): com.facebook.react.bridge.WritableMap {
+    val activity = context.getCurrentActivity()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val imgGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+      val vidGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+      val partialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+
+      val photosPermAsked = permPrefs().getBoolean("asked_photos", false)
+      val videosPermAsked = permPrefs().getBoolean("asked_videos", false)
+      val photosHasPartialRows = if (!imgGranted && partialGranted) hasAccessibleMediaRows(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) else imgGranted
+      val videosHasPartialRows = if (!vidGranted && partialGranted) hasAccessibleMediaRows(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) else vidGranted
+
+      val photosState = when {
+        imgGranted -> "granted"
+        partialGranted -> "partial"
+        photosPermAsked && !(activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_IMAGES) } ?: true) -> "permanently_denied"
+        else -> "denied"
+      }
+      val videosState = when {
+        vidGranted -> "granted"
+        partialGranted -> "partial"
+        videosPermAsked && !(activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_VIDEO) } ?: true) -> "permanently_denied"
+        else -> "denied"
+      }
+      return Arguments.createMap().apply {
+        putString("photos", photosState)
+        putString("videos", videosState)
+        putBoolean("photosGranted", photosState == "granted" || photosState == "partial")
+        putBoolean("videosGranted", videosState == "granted" || videosState == "partial")
+        putBoolean("photosHasItems", photosHasPartialRows)
+        putBoolean("videosHasItems", videosHasPartialRows)
+        putBoolean("photosCanAskAgain", photosState != "permanently_denied" || partialGranted)
+        putBoolean("videosCanAskAgain", videosState != "permanently_denied" || partialGranted)
+      }
+    } else {
+      val (legacyState, canAsk) = evalSinglePerm(Manifest.permission.READ_EXTERNAL_STORAGE, "asked_legacy_media")
+      val granted = legacyState == "granted"
+      return Arguments.createMap().apply {
+        putString("photos", legacyState)
+        putString("videos", legacyState)
+        putBoolean("photosGranted", granted)
+        putBoolean("videosGranted", granted)
+        putBoolean("photosHasItems", granted && hasAccessibleMediaRows(MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
+        putBoolean("videosHasItems", granted && hasAccessibleMediaRows(MediaStore.Video.Media.EXTERNAL_CONTENT_URI))
+        putBoolean("photosCanAskAgain", canAsk)
+        putBoolean("videosCanAskAgain", canAsk)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun getMediaPermissionStatus(promise: Promise) {
+    ioPool.execute {
+      try {
+        promise.resolve(mediaStatusMap())
+      } catch (e: Throwable) {
+        promise.reject("PERM_STATUS_FAILED", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun requestMediaPermission(kind: String, promise: Promise) {
+    val activity = context.getCurrentActivity() as? PermissionAwareActivity
+    if (activity == null) {
+      promise.resolve(mediaStatusMap())
+      return
+    }
+    permPromise?.let { stale ->
+      permPromise = null
+      try { stale.resolve(mediaStatusMap()) } catch (_: Throwable) { }
+    }
+    val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val list = mutableListOf<String>()
+      if (kind == "photos" || kind == "both") {
+        list.add(Manifest.permission.READ_MEDIA_IMAGES)
+        permPrefs().edit().putBoolean("asked_photos", true).apply()
+      }
+      if (kind == "videos" || kind == "both") {
+        list.add(Manifest.permission.READ_MEDIA_VIDEO)
+        permPrefs().edit().putBoolean("asked_videos", true).apply()
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+      }
+      list.toTypedArray()
+    } else {
+      permPrefs().edit().putBoolean("asked_legacy_media", true).apply()
+      arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    permPromise = promise
+    activity.requestPermissions(perms, REQUEST_MEDIA_PERMS, this)
+  }
+
+  @ReactMethod
+  fun getMicrophonePermissionStatus(promise: Promise) {
+    val (state, canAsk) = evalSinglePerm(Manifest.permission.RECORD_AUDIO, "asked_mic")
+    promise.resolve(Arguments.createMap().apply {
+      putString("status", state)
+      putBoolean("granted", state == "granted")
+      putBoolean("canAskAgain", canAsk)
+    })
+  }
+
+  @ReactMethod
+  fun requestMicrophonePermission(promise: Promise) {
+    val activity = context.getCurrentActivity() as? PermissionAwareActivity
+    if (activity == null) {
+      getMicrophonePermissionStatus(promise)
+      return
+    }
+    permPromise?.let { stale ->
+      permPromise = null
+      try { stale.reject("PERM_SUPERSEDED", "Permission request was replaced.") } catch (_: Throwable) { }
+    }
+    permPrefs().edit().putBoolean("asked_mic", true).apply()
+    permPromise = promise
+    activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_PERM, this)
+  }
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray): Boolean {
+    if (requestCode == REQUEST_MEDIA_PERMS) {
+      val p = permPromise ?: return false
+      permPromise = null
+      ioPool.execute { p.resolve(mediaStatusMap()) }
+      return true
+    }
+    if (requestCode == REQUEST_MIC_PERM) {
+      val p = permPromise ?: return false
+      permPromise = null
+      val (state, canAsk) = evalSinglePerm(Manifest.permission.RECORD_AUDIO, "asked_mic")
+      p.resolve(Arguments.createMap().apply {
+        putString("status", state)
+        putBoolean("granted", state == "granted")
+        putBoolean("canAskAgain", canAsk)
+      })
+      return true
+    }
+    return false
+  }
+
+  @ReactMethod
+  fun queryPhoneBuckets(kind: String, promise: Promise) {
+    ioPool.execute {
+      try {
+        val status = mediaStatusMap()
+        val allowed = if (kind == "video") status.getBoolean("videosGranted") else status.getBoolean("photosGranted")
+        if (!allowed) {
+          promise.resolve(Arguments.createArray())
+          return@execute
+        }
+        val uri = if (kind == "video") MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(MediaStore.MediaColumns.BUCKET_ID, MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        val cursor = try {
+          context.contentResolver.query(uri, projection, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+        } catch (_: Throwable) {
+          context.contentResolver.query(uri, projection, null, null, null)
+        }
+        cursor?.use { c ->
+          var scanned = 0
+          val idCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+          val nameCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+          while (c.moveToNext() && scanned < 20000) {
+            scanned++
+            val bid = (if (idCol >= 0) c.getString(idCol) else null)?.takeIf { it.isNotBlank() } ?: "device_other"
+            val bname = (if (nameCol >= 0) c.getString(nameCol) else null)?.takeIf { it.isNotBlank() } ?: "Device"
+            val prev = counts[bid]
+            counts[bid] = bname to ((prev?.second ?: 0) + 1)
+          }
+        }
+        val arr = Arguments.createArray()
+        counts.entries.sortedByDescending { it.value.second }.forEach { (bid, pair) ->
+          arr.pushMap(Arguments.createMap().apply {
+            putString("id", bid)
+            putString("name", pair.first)
+            putInt("count", pair.second)
+          })
+        }
+        promise.resolve(arr)
+      } catch (e: Throwable) {
+        promise.reject("MEDIA_BUCKETS_FAILED", e.message, e)
+      }
+    }
+  }
+
+  private fun queryMediaCursor(
+    contentUri: Uri,
+    cols: Array<String>,
+    selection: String?,
+    selectionArgs: Array<String>?
+  ): android.database.Cursor? {
+    // Avoid QUERY_ARG_LIMIT/QUERY_ARG_OFFSET Bundle arguments that fail on some Android 11-14 OEM MediaProviders;
+    // sort safely and paginate via cursor.moveToPosition(offset) so totalCount is exact across all Android versions.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        val queryArgs = Bundle().apply {
+          putStringArray(
+            ContentResolver.QUERY_ARG_SORT_COLUMNS,
+            arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns._ID)
+          )
+          putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+          if (selection != null) {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+          }
+        }
+        return context.contentResolver.query(contentUri, cols, queryArgs, null)
+      } catch (_: Throwable) {
+        // Fallback to SQL sortOrder string below
+      }
+    }
+    return try {
+      context.contentResolver.query(
+        contentUri,
+        cols,
+        selection,
+        selectionArgs,
+        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns.DATE_ADDED} DESC"
+      )
+    } catch (_: Throwable) {
+      context.contentResolver.query(contentUri, cols, selection, selectionArgs, null)
+    }
+  }
+
+  @ReactMethod
+  fun queryPhoneMedia(kind: String, bucketId: String?, offset: Int, limit: Int, promise: Promise) {
+    ioPool.execute {
+      try {
+        val status = mediaStatusMap()
+        val permState = if (kind == "video") status.getString("videos") ?: "denied" else status.getString("photos") ?: "denied"
+        val allowed = permState == "granted" || permState == "partial"
+        if (!allowed) {
+          promise.resolve(Arguments.createMap().apply {
+            putString("permissionState", permState)
+            putArray("items", Arguments.createArray())
+            putBoolean("hasMore", false)
+            putInt("totalCount", 0)
+          })
+          return@execute
+        }
+
+        val isVideo = kind == "video"
+        val contentUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val cols = mutableListOf(
+          MediaStore.MediaColumns._ID,
+          MediaStore.MediaColumns.DISPLAY_NAME,
+          MediaStore.MediaColumns.MIME_TYPE,
+          MediaStore.MediaColumns.SIZE,
+          MediaStore.MediaColumns.DATE_ADDED,
+          MediaStore.MediaColumns.DATE_MODIFIED,
+          MediaStore.MediaColumns.BUCKET_ID,
+          MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          cols.add(MediaStore.MediaColumns.IS_PENDING)
+        }
+        if (isVideo) cols.add(MediaStore.Video.VideoColumns.DURATION)
+
+        val isOtherBucket = bucketId == "device_other"
+        val selection = when {
+          isOtherBucket -> "${MediaStore.MediaColumns.BUCKET_ID} IS NULL OR ${MediaStore.MediaColumns.BUCKET_ID} = ''"
+          !bucketId.isNullOrBlank() -> "${MediaStore.MediaColumns.BUCKET_ID} = ?"
+          else -> null
+        }
+        val selectionArgs = when {
+          isOtherBucket -> null
+          !bucketId.isNullOrBlank() -> arrayOf(bucketId)
+          else -> null
+        }
+
+        val safeLimit = limit.coerceIn(10, 120)
+        val safeOffset = offset.coerceAtLeast(0)
+        val items = Arguments.createArray()
+        var totalCount = 0
+        var fetched = 0
+        var hasMore = false
+
+        val cursor = queryMediaCursor(contentUri, cols.toTypedArray(), selection, selectionArgs)
+        cursor?.use { c ->
+          totalCount = c.count
+          val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+          val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+          val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+          val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+          val dateAddedIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+          val dateModIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+          val bIdIdx = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+          val bNameIdx = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+          val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.IS_PENDING) else -1
+          val durIdx = if (isVideo) c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
+
+          if (c.moveToPosition(safeOffset)) {
+            do {
+              if (fetched >= safeLimit) {
+                hasMore = true
+                break
+              }
+              if (pendingIdx >= 0 && !c.isNull(pendingIdx) && c.getInt(pendingIdx) != 0) {
+                continue
+              }
+              val id = c.getLong(idIdx)
+              val itemUri = ContentUris.withAppendedId(contentUri, id).toString()
+              val displayName = (if (nameIdx >= 0) c.getString(nameIdx) else null)?.takeIf { it.isNotBlank() }
+                ?: (if (isVideo) "video_$id.mp4" else "photo_$id.jpg")
+              val mime = (if (mimeIdx >= 0) c.getString(mimeIdx) else null)?.takeIf { it.isNotBlank() }
+                ?: (if (isVideo) "video/mp4" else "image/jpeg")
+              val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).toDouble() else 0.0
+              val addedSec = if (dateAddedIdx >= 0 && !c.isNull(dateAddedIdx)) c.getLong(dateAddedIdx) else 0L
+              val modSec = if (dateModIdx >= 0 && !c.isNull(dateModIdx)) c.getLong(dateModIdx) else 0L
+              val tsSec = if (modSec > 0L) modSec else addedSec
+              val durMs = if (durIdx >= 0 && !c.isNull(durIdx)) c.getLong(durIdx).toDouble() else 0.0
+
+              items.pushMap(Arguments.createMap().apply {
+                putString("id", id.toString())
+                putString("uri", itemUri)
+                putString("name", displayName)
+                putString("mimeType", mime)
+                putDouble("size", size)
+                putDouble("dateAdded", (tsSec * 1000L).toDouble())
+                putDouble("durationMs", durMs)
+                putString("bucketId", (if (bIdIdx >= 0) c.getString(bIdIdx) else null) ?: "device_other")
+                putString("bucketName", (if (bNameIdx >= 0) c.getString(bNameIdx) else null) ?: "Device")
+              })
+              fetched++
+            } while (c.moveToNext())
+          }
+        } ?: throw IllegalStateException("Android MediaStore returned a null cursor.")
+
+        promise.resolve(Arguments.createMap().apply {
+          putString("permissionState", permState)
+          putArray("items", items)
+          putBoolean("hasMore", hasMore)
+          putInt("totalCount", totalCount)
+        })
+      } catch (e: Throwable) {
+        promise.reject("MEDIA_QUERY_FAILED", e.message ?: "Could not load phone media.", e)
+      }
+    }
+  }
+
+  private fun rotateBitmapIfNeeded(bmp: Bitmap, uri: Uri): Bitmap {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return bmp
+    return try {
+      val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+        ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+      } ?: ExifInterface.ORIENTATION_NORMAL
+      val deg = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+      }
+      if (deg == 0f) return bmp
+      val matrix = Matrix().apply { postRotate(deg) }
+      val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+      if (rotated != bmp) bmp.recycle()
+      rotated
+    } catch (_: Throwable) {
+      bmp
+    }
+  }
+
+  private fun decodeImageThumbnailFallback(uri: Uri, mediaId: String): Bitmap? {
+    // Tier A (Android 9+): ImageDecoder handles HEIC/WebP/PNG/JPEG and EXIF rotation in hardware
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      try {
+        val src = ImageDecoder.createSource(context.contentResolver, uri)
+        return ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+          decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+          val maxDim = maxOf(info.size.width, info.size.height)
+          if (maxDim > 320) {
+            val scale = 320f / maxDim.toFloat()
+            decoder.setTargetSize(
+              (info.size.width * scale).toInt().coerceAtLeast(1),
+              (info.size.height * scale).toInt().coerceAtLeast(1)
+            )
+          }
+        }
+      } catch (_: Throwable) { }
+    }
+
+    // Tier B: Universal ContentResolver stream downsampling + EXIF rotation
+    try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+      if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        var sample = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / (sample * 2) >= 256) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        if (decoded != null) return rotateBitmapIfNeeded(decoded, uri)
+      }
+    } catch (_: Throwable) { }
+
+    // Tier C: Legacy MediaStore thumbnail table
+    val idLong = mediaId.toLongOrNull() ?: return null
+    return try {
+      @Suppress("DEPRECATION")
+      MediaStore.Images.Thumbnails.getThumbnail(
+        context.contentResolver,
+        idLong,
+        MediaStore.Images.Thumbnails.MINI_KIND,
+        null
+      )
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  @ReactMethod
+  fun getPhoneThumbnail(mediaId: String, kind: String, contentUri: String, promise: Promise) {
+    thumbPool.execute {
+      try {
+        val dir = File(context.cacheDir, "pv-media-thumbs").apply { mkdirs() }
+        val outFile = File(dir, "${kind}_${safeName(mediaId)}.jpg")
+        if (outFile.exists() && outFile.length() > 100L) {
+          promise.resolve(outFile.absolutePath)
+          return@execute
+        }
+
+        val uri = Uri.parse(contentUri)
+        var bmp: Bitmap? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          try {
+            bmp = context.contentResolver.loadThumbnail(uri, Size(256, 256), null)
+          } catch (_: Throwable) { }
+        }
+        if (bmp == null) {
+          if (kind == "video") {
+            val retriever = MediaMetadataRetriever()
+            try {
+              retriever.setDataSource(context, uri)
+              bmp = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+            } catch (_: Throwable) {
+            } finally {
+              try { retriever.release() } catch (_: Throwable) { }
+            }
+          } else {
+            bmp = decodeImageThumbnailFallback(uri, mediaId)
+          }
+        }
+
+        if (bmp == null) {
+          promise.resolve(null)
+          return@execute
+        }
+
+        val ratio = minOf(256f / bmp.width.coerceAtLeast(1), 256f / bmp.height.coerceAtLeast(1), 1f)
+        val w = (bmp.width * ratio).toInt().coerceAtLeast(1)
+        val h = (bmp.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = if (w != bmp.width || h != bmp.height) {
+          Bitmap.createScaledBitmap(bmp, w, h, true).also { if (it != bmp) bmp.recycle() }
+        } else {
+          bmp
+        }
+        val tmpFile = File(dir, "${kind}_${safeName(mediaId)}.tmp")
+        FileOutputStream(tmpFile).use { out ->
+          scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+          out.flush()
+        }
+        scaled.recycle()
+        if (tmpFile.renameTo(outFile) || outFile.exists()) {
+          promise.resolve(outFile.absolutePath)
+        } else {
+          promise.resolve(tmpFile.absolutePath)
+        }
+      } catch (_: Throwable) {
+        promise.resolve(null)
+      }
+    }
+  }
+
+  private fun isDocumentCandidate(name: String, mime: String): Boolean {
+    val m = mime.lowercase()
+    if (m.startsWith("image/") || m.startsWith("video/") || m.startsWith("audio/")) return false
+    if (m == "application/pdf" ||
+      m.startsWith("text/") ||
+      m.contains("word") ||
+      m.contains("document") ||
+      m.contains("sheet") ||
+      m.contains("excel") ||
+      m.contains("presentation") ||
+      m.contains("powerpoint") ||
+      m.contains("zip") ||
+      m.contains("rar") ||
+      m.contains("7z") ||
+      m.contains("json") ||
+      m.contains("csv") ||
+      m.contains("rtf") ||
+      m.contains("epub")
+    ) return true
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in setOf(
+      "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv",
+      "json", "xml", "md", "rtf", "odt", "ods", "odp", "zip", "rar", "7z", "epub"
+    )
+  }
+
+  @ReactMethod
+  fun getPersistedDocumentFolders(promise: Promise) {
+    ioPool.execute {
+      try {
+        val resolver = context.contentResolver
+        val arr = Arguments.createArray()
+        for (perm in resolver.persistedUriPermissions) {
+          if (!perm.isReadPermission) continue
+          val treeUri = perm.uri
+          try {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            var name = "Connected Folder"
+            resolver.query(rootUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+              if (c.moveToFirst()) {
+                name = c.getString(0)?.takeIf { it.isNotBlank() } ?: name
+              }
+            }
+            arr.pushMap(Arguments.createMap().apply {
+              putString("uri", treeUri.toString())
+              putString("name", name)
+            })
+          } catch (_: Throwable) { }
+        }
+        promise.resolve(arr)
+      } catch (e: Throwable) {
+        promise.reject("PERSISTED_FOLDERS_FAILED", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun queryDeviceDocuments(treeUriFilter: String?, docIdFilter: String?, promise: Promise) {
+    ioPool.execute {
+      try {
+        val resolver = context.contentResolver
+        val foldersArr = Arguments.createArray()
+        val docsArr = Arguments.createArray()
+        val seenKeys = HashSet<String>()
+
+        // 1. Scan persisted SAF folders if granted (supports nested folder browsing inside Documents)
+        val persistedUris = resolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri }
+        val targetTreeUri = treeUriFilter?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        val treesToScan = if (targetTreeUri != null) listOf(targetTreeUri) else persistedUris
+
+        val docProj = arrayOf(
+          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          DocumentsContract.Document.COLUMN_MIME_TYPE,
+          DocumentsContract.Document.COLUMN_SIZE,
+          DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+
+        for (treeUri in treesToScan) {
+          try {
+            val parentDocId = docIdFilter?.takeIf { it.isNotBlank() } ?: DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            resolver.query(childrenUri, docProj, null, null, null)?.use { c ->
+              while (c.moveToNext()) {
+                val cid = c.getString(0) ?: continue
+                val name = c.getString(1)?.takeIf { it.isNotBlank() } ?: "Document"
+                val mime = c.getString(2) ?: "application/octet-stream"
+                val size = if (c.isNull(3)) 0.0 else c.getLong(3).toDouble()
+                val mod = if (c.isNull(4)) System.currentTimeMillis().toDouble() else c.getLong(4).toDouble()
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                  foldersArr.pushMap(Arguments.createMap().apply {
+                    putString("treeUri", treeUri.toString())
+                    putString("docId", cid)
+                    putString("name", name)
+                  })
+                } else {
+                  val ext = name.substringAfterLast('.', "").lowercase()
+                  val resolvedMime = if (mime == "application/octet-stream" && ext.isNotEmpty()) {
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: mime
+                  } else mime
+                  if (isDocumentCandidate(name, resolvedMime)) {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid).toString()
+                    val dedupKey = "${name.lowercase()}|${size.toLong()}"
+                    if (seenKeys.add(dedupKey)) {
+                      docsArr.pushMap(Arguments.createMap().apply {
+                        putString("id", "saf_${cid.hashCode()}")
+                        putString("uri", docUri)
+                        putString("name", name)
+                        putString("mimeType", resolvedMime)
+                        putDouble("size", size)
+                        putDouble("dateModified", mod)
+                        putString("source", "saf")
+                      })
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_: Throwable) { }
+        }
+
+        // 2. When at root of Documents (no SAF folder filter active), also fetch MediaStore-accessible documents
+        var mediaStoreError: String? = null
+        if (targetTreeUri == null && docIdFilter.isNullOrBlank()) {
+          val urisToCheck = mutableListOf(MediaStore.Files.getContentUri("external"))
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            urisToCheck.add(0, MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+          }
+          val msCols = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED
+          )
+          for (msUri in urisToCheck) {
+            try {
+              val cursor = queryMediaCursor(msUri, msCols, null, null)
+              cursor?.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                var count = 0
+                while (c.moveToNext() && count < 2000) {
+                  count++
+                  if (idIdx < 0) continue
+                  val id = c.getLong(idIdx)
+                  val name = (if (nameIdx >= 0) c.getString(nameIdx) else null)?.takeIf { it.isNotBlank() } ?: continue
+                  var mime = (if (mimeIdx >= 0) c.getString(mimeIdx) else null)?.takeIf { it.isNotBlank() } ?: ""
+                  if (mime.isBlank()) {
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                  }
+                  if (!isDocumentCandidate(name, mime)) continue
+                  val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx).toDouble() else 0.0
+                  val modMs = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) * 1000.0 else System.currentTimeMillis().toDouble()
+                  val itemUri = ContentUris.withAppendedId(msUri, id).toString()
+                  val dedupKey = "${name.lowercase()}|${size.toLong()}"
+                  if (seenKeys.add(dedupKey)) {
+                    docsArr.pushMap(Arguments.createMap().apply {
+                      putString("id", "ms_$id")
+                      putString("uri", itemUri)
+                      putString("name", name)
+                      putString("mimeType", mime)
+                      putDouble("size", size)
+                      putDouble("dateModified", modMs)
+                      putString("source", "mediastore")
+                    })
+                  }
+                }
+              }
+            } catch (e: Throwable) {
+              if (mediaStoreError == null) mediaStoreError = e.message
+            }
+          }
+        }
+
+        promise.resolve(Arguments.createMap().apply {
+          putArray("folders", foldersArr)
+          putArray("items", docsArr)
+          putInt("persistedFoldersCount", persistedUris.size)
+          putBoolean("scopedAccessLimited", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && persistedUris.isEmpty())
+          if (mediaStoreError != null && docsArr.size() == 0) {
+            putString("warning", mediaStoreError)
+          }
+        })
+      } catch (e: Throwable) {
+        promise.reject("DOC_QUERY_FAILED", e.message ?: "Could not load documents.", e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun openDocumentUri(uriString: String, mimeType: String, name: String, promise: Promise) {
+    try {
+      val resolvedUri = if (uriString.startsWith("content://")) {
+        Uri.parse(uriString)
+      } else {
+        val f = File(uriString.removePrefix("file://"))
+        if (!f.exists()) {
+          promise.reject("FILE_MISSING", "Document is not cached locally yet. Download it first.")
+          return
+        }
+        FileProvider.getUriForFile(context, "${context.packageName}.pvfileprovider", f)
+      }
+      val resolvedMime = mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: "*/*"
+      val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(resolvedUri, resolvedMime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(viewIntent)
+      promise.resolve(true)
+    } catch (_: ActivityNotFoundException) {
+      promise.reject("NO_VIEWER", "No viewer app is installed for this document type.")
+    } catch (e: Throwable) {
+      promise.reject("OPEN_DOC_FAILED", e.message ?: "Could not open document.", e)
+    }
+  }
+
+  @ReactMethod
+  fun syncLadduConfig(configJson: String) {
+    com.pattu.pattuvault.laddu.LadduNativeStore.saveConfig(context, configJson)
+  }
+
+  @ReactMethod
+  fun drainPendingNativeActions(promise: Promise) {
+    try {
+      promise.resolve(com.pattu.pattuvault.laddu.LadduNativeStore.drainPendingActions(context))
+    } catch (e: Throwable) {
+      promise.resolve("[]")
+    }
+  }
+
+  @ReactMethod
+  fun speakText(text: String, languageTag: String, promise: Promise) {
+    try {
+      val clean = text.trim()
+      if (clean.isEmpty()) {
+        promise.resolve(false)
+        return
+      }
+      val runSpeak = {
+        val engine = tts
+        if (engine != null && ttsReady) {
+          val hasTamil = Regex("[\u0B80-\u0BFF]").containsMatchIn(clean)
+          val locale = when {
+            hasTamil || languageTag == "ta-IN" -> java.util.Locale("ta", "IN")
+            languageTag.isNotBlank() -> java.util.Locale.forLanguageTag(languageTag)
+            else -> java.util.Locale("en", "IN")
+          }
+          engine.language = locale
+          engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "pv_laddu_${System.currentTimeMillis()}")
+          promise.resolve(true)
+        } else {
+          promise.resolve(false)
+        }
+      }
+      if (tts != null && ttsReady) {
+        runSpeak()
+      } else {
+        tts = TextToSpeech(context) { status ->
+          ttsReady = status == TextToSpeech.SUCCESS
+          runSpeak()
+        }
+      }
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun stopSpeaking(promise: Promise) {
+    try {
+      tts?.stop()
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
+  override fun invalidate() {
+    try {
+      tts?.stop()
+      tts?.shutdown()
+      tts = null
+      ttsReady = false
+    } catch (_: Throwable) { }
+    super.invalidate()
+  }
+
   override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
     if (requestCode == REQUEST_VOICE) {
       val promise = voicePromise ?: return
@@ -827,5 +1651,7 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
   private companion object {
     const val REQUEST_VOICE = 48271
     const val REQUEST_FOLDER_TREE = 48272
+    const val REQUEST_MEDIA_PERMS = 48273
+    const val REQUEST_MIC_PERM = 48274
   }
 }

@@ -7,7 +7,7 @@ import { InteractionManager, Platform } from 'react-native';
 import { create } from 'zustand';
 import { fromB64, toB64, utf8Decode, utf8Encode } from '../lib/bytes';
 import { uid } from '../lib/crypto';
-import { nativeFiles } from '../services/nativeFiles';
+import { DeviceDocItem, nativeFiles, PhoneMediaItem } from '../services/nativeFiles';
 import { StorageChannelInfo, telegramStorage } from '../services/telegram';
 
 export const CLOUD_DB_KEY = 'pattuvault.cloud-storage.v1';
@@ -43,6 +43,7 @@ export interface CloudFile {
   createdAt: number;
   uploadStatus: UploadStatus;
   localPath?: string;
+  sourceMediaId?: string;
   stagedTemp?: boolean;
   localThumbPath?: string;
   error?: string;
@@ -172,6 +173,8 @@ interface CloudStorageState {
 
   addPickedFiles: (targetFolderId: string | null, scope?: StorageScope, pickerType?: string | string[]) => Promise<number>;
   addPickedFolder: (targetParentId: string | null, scope: StorageScope) => Promise<number>;
+  addPhoneMediaToQueue: (items: PhoneMediaItem[], targetFolderId?: string | null) => { added: number; skipped: number };
+  addDeviceDocumentsToQueue: (items: DeviceDocItem[], targetFolderId?: string | null) => { added: number; skipped: number };
 
   startBackup: () => Promise<void>;
   pauseUpload: (fileId: string) => Promise<void>;
@@ -725,6 +728,52 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
     }
   }
 
+  function queueExternalItems(
+    items: { id: string; uri: string; name: string; mimeType: string; size: number; createdAt?: number }[],
+    targetFolderId: string | null = null
+  ): { added: number; skipped: number } {
+    if (!items.length) return { added: 0, skipped: 0 };
+    const existing = get().files;
+    const existingMediaIds = new Set(existing.map((f) => f.sourceMediaId).filter(Boolean) as string[]);
+    const existingNameSize = new Set(existing.map((f) => `${f.name.toLowerCase()}|${f.size || 0}`));
+
+    const nowTs = Date.now();
+    const fresh: CloudFile[] = [];
+    let skipped = 0;
+
+    items.forEach((item, i) => {
+      const key = `${(item.name || '').toLowerCase()}|${item.size || 0}`;
+      if (existingMediaIds.has(item.id) || (item.size > 0 && existingNameSize.has(key))) {
+        skipped += 1;
+        return;
+      }
+      existingMediaIds.add(item.id);
+      existingNameSize.add(key);
+      const mimeType = item.mimeType || 'application/octet-stream';
+      fresh.push({
+        id: uid(),
+        folderId: targetFolderId,
+        scope: scopeForMime(mimeType),
+        name: item.name,
+        mimeType,
+        size: item.size || 0,
+        createdAt: item.createdAt || nowTs - i,
+        uploadStatus: 'pending',
+        localPath: item.uri,
+        sourceMediaId: item.id,
+        stagedTemp: false,
+      });
+    });
+
+    if (fresh.length > 0) {
+      set((prev) => ({ files: [...fresh, ...prev.files] }));
+      scheduleSave(get);
+      scheduleLocalThumbnails(fresh.map((f) => f.id));
+      triggerAutoUpload(300);
+    }
+    return { added: fresh.length, skipped };
+  }
+
   return {
     hydrated: false,
     syncing: false,
@@ -1259,6 +1308,34 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
       scheduleLocalThumbnails(newFiles.map((f) => f.id));
       triggerAutoUpload(350);
       return newFiles.length;
+    },
+
+    addPhoneMediaToQueue(items, targetFolderId = null) {
+      return queueExternalItems(
+        items.map((item) => ({
+          id: item.id,
+          uri: item.uri,
+          name: item.name || `media_${item.id}`,
+          mimeType: item.mimeType || (item.durationMs > 0 ? 'video/mp4' : 'image/jpeg'),
+          size: item.size || 0,
+          createdAt: item.dateAdded,
+        })),
+        targetFolderId
+      );
+    },
+
+    addDeviceDocumentsToQueue(items, targetFolderId = null) {
+      return queueExternalItems(
+        items.map((item) => ({
+          id: item.id,
+          uri: item.uri,
+          name: item.name || `doc_${item.id}`,
+          mimeType: item.mimeType || 'application/octet-stream',
+          size: item.size || 0,
+          createdAt: item.dateModified,
+        })),
+        targetFolderId
+      );
     },
 
     async startBackup() {

@@ -5,8 +5,12 @@
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <uses-permission android:name="android.permission.READ_CONTACTS"/>
-  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+  <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+  <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
   <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
   <uses-permission android:name="android.permission.SET_WALLPAPER"/>
@@ -17,12 +21,18 @@
   <uses-permission android:name="android.permission.VIBRATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-permission android:name="android.permission.WRITE_CONTACTS"/>
-  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
   <queries>
     <intent>
       <action android:name="android.intent.action.VIEW"/>
       <category android:name="android.intent.category.BROWSABLE"/>
       <data android:scheme="https"/>
+    </intent>
+    <intent>
+      <action android:name="android.speech.RecognitionService"/>
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE"/>
     </intent>
   </queries>
   <application android:name=".MainApplication" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:theme="@style/AppTheme" android:supportsRtl="true" android:enableOnBackInvokedCallback="false" android:fullBackupContent="@xml/secure_store_backup_rules" android:dataExtractionRules="@xml/secure_store_data_extraction_rules">
@@ -63,6 +73,12 @@
       android:showWhenLocked="true"
       android:turnScreenOn="true"
       android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+    <activity
+      android:name=".laddu.LadduVoiceActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTop"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     <service
       android:name=".CloudTransferService"
       android:exported="false"
@@ -82,10 +98,10 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
       </intent-filter>
     </receiver>
-    <receiver android:name=".widgets.ReminderWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.pattu.pattuvault.WIDGET_ACTION"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_reminders_info"/></receiver>
-    <receiver android:name=".widgets.PaymentWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.pattu.pattuvault.WIDGET_ACTION"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_payment_info"/></receiver>
-    <receiver android:name=".widgets.QuickActionsWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.pattu.pattuvault.WIDGET_ACTION"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_quick_actions_info"/></receiver>
-    <receiver android:name=".widgets.DashboardWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.pattu.pattuvault.WIDGET_ACTION"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_dashboard_info"/></receiver>
-    <receiver android:name=".widgets.VoiceWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.pattu.pattuvault.WIDGET_ACTION"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_voice_info"/></receiver>
+    <receiver android:name=".widgets.ReminderWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_reminders_info"/></receiver>
+    <receiver android:name=".widgets.PaymentWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_payment_info"/></receiver>
+    <receiver android:name=".widgets.QuickActionsWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_quick_actions_info"/></receiver>
+    <receiver android:name=".widgets.DashboardWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_dashboard_info"/></receiver>
+    <receiver android:name=".widgets.VoiceWidgetProvider" android:exported="false"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/pv_widget_voice_info"/></receiver>
   </application>
 </manifest>

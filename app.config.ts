@@ -18,6 +18,10 @@ const config: ExpoConfig = {
     adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#06081C' },
     permissions: [
       'READ_CONTACTS',
+      'READ_MEDIA_IMAGES',
+      'READ_MEDIA_VIDEO',
+      'READ_MEDIA_VISUAL_USER_SELECTED',
+      'RECORD_AUDIO',
       'USE_BIOMETRIC',
       'USE_FINGERPRINT',
       'POST_NOTIFICATIONS',

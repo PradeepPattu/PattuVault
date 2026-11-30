@@ -1,9 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
- android:id="@+id/pv_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
- android:orientation="vertical" android:padding="16dp" android:gravity="center_vertical" android:background="@drawable/pv_widget_glass_bg">
- <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="PATTUVAULT" android:textColor="#C9C4FF" android:textSize="10sp" android:letterSpacing="0.16" android:textStyle="bold"/>
- <TextView android:id="@+id/pv_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:layout_marginTop="7dp"/>
- <TextView android:id="@+id/pv_widget_subtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#E6E8FF" android:textSize="13sp" android:layout_marginTop="6dp"/>
- <TextView android:id="@+id/pv_widget_footer" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#BFC7FF" android:textSize="11sp" android:layout_marginTop="12dp"/>
+    android:id="@+id/pv_summary_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="14dp"
+    android:paddingBottom="14dp"
+    android:background="@drawable/pv_widget_card_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:src="@drawable/pv_ic_storage"
+            android:contentDescription="PattuVault" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:text="PattuVault"
+            android:textColor="#0F172A"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/pv_widget_pill_bg"
+            android:text="Summary"
+            android:textColor="#4338CA"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/pv_summary_row1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="Storage: 0 files"
+        android:textColor="#1E293B"
+        android:textSize="13sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/pv_summary_row2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:text="Today's reminders: 0"
+        android:textColor="#1E293B"
+        android:textSize="13sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/pv_summary_row3"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:text="Pending dues: ₹0"
+        android:textColor="#475569"
+        android:textSize="13sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
 </LinearLayout>

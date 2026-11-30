@@ -2,20 +2,21 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Animated, KeyboardAvoidingView, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { Alert, Animated, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openWithKey, sealWithKey, uid } from '../lib/crypto';
 import { inr, whenStr } from '../lib/format';
 import { AiAction, PROVIDERS, askLaddu } from '../services/ai';
+import { nativeFiles } from '../services/nativeFiles';
 import { KEYS, secure } from '../services/secure';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
 import { ACCENT, colors, shadow, withAlpha } from '../theme';
 import { Overlay } from '../ui/Chrome';
-import { Button, Card, IconButton, T } from '../ui/kit';
+import { Button, Card, Chips, IconButton, T } from '../ui/kit';
 import { captureVoiceInput } from '../services/widgetBridge';
 
-interface Msg { id: string; role: 'user' | 'assistant'; text: string; actions?: (AiAction & { state?: 'done' | 'dismissed' })[] }
+interface Msg { id: string; role: 'user' | 'assistant'; text: string; clarification?: boolean; actions?: (AiAction & { state?: 'done' | 'dismissed' })[] }
 const CHAT_KEY = 'pv.laddu.chat'; // legacy plaintext chat key
 const ENCRYPTED_CHAT_KEY = 'pv.laddu.chat.v2';
 
@@ -34,6 +35,8 @@ export function Laddu({ onClose }: { onClose: () => void }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<'auto' | 'ta-IN' | 'en-IN'>('auto');
+  const [speakReplies, setSpeakReplies] = useState(true);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const scroll = useRef<ScrollView>(null);
   const provider = PROVIDERS.find((p) => p.id === settings.aiProvider)!;
@@ -52,7 +55,21 @@ export function Laddu({ onClose }: { onClose: () => void }) {
       finally { setChatLoaded(true); }
     })();
   }, []);
-  useEffect(() => { secure.get(KEYS.ai(settings.aiProvider)).then((k) => setHasKey(!!k)); }, [settings.aiProvider]);
+  useEffect(() => {
+    secure.get(KEYS.ai(settings.aiProvider)).then((k) => {
+      setHasKey(!!k);
+      if (k) {
+        nativeFiles.syncLadduConfig({
+          provider: settings.aiProvider,
+          model: settings.aiModels[settings.aiProvider] || provider.defaultModel,
+          apiKey: k,
+          userName: profile?.name ?? 'User',
+          shareContext: settings.aiShareContext,
+        });
+      }
+    });
+  }, [settings.aiProvider, settings.aiModels, settings.aiShareContext, profile?.name, provider.defaultModel]);
+  useEffect(() => () => { void nativeFiles.stopSpeaking(); }, []);
   useEffect(() => {
     if (!chatLoaded) return;
     (async () => {
@@ -87,16 +104,37 @@ export function Laddu({ onClose }: { onClose: () => void }) {
     setMsgs(next); setInput(''); setBusy(true);
     try {
       const r = await askLaddu({ provider: settings.aiProvider, model: settings.aiModels[settings.aiProvider] || provider.defaultModel, apiKey: key, history: next.map((m) => ({ role: m.role, text: m.text })), name: profile?.name ?? 'the user', tasks, money, shareContext: settings.aiShareContext });
-      setMsgs((m) => [...m, { id: uid(), role: 'assistant', text: r.reply, actions: r.actions }]);
+      setMsgs((m) => [...m, { id: uid(), role: 'assistant', text: r.reply, clarification: r.clarificationNeeded, actions: r.actions }]);
+      if (speakReplies && Platform.OS === 'android') {
+        void nativeFiles.speakText(r.reply, voiceLang === 'auto' ? '' : voiceLang);
+      }
     } catch (e: any) { setMsgs((m) => [...m, { id: uid(), role: 'assistant', text: `⚠️ ${e.message}` }]); }
     finally { setBusy(false); }
   }
 
   async function startVoice() {
     if (voiceBusy || busy) return;
+    if (Platform.OS === 'android') {
+      const mic = await nativeFiles.getMicrophonePermissionStatus();
+      if (!mic.granted) {
+        if (!mic.canAskAgain) {
+          Alert.alert('Microphone permission required', 'Enable Microphone in Android settings to speak to Laddu.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ]);
+          return;
+        }
+        const req = await nativeFiles.requestMicrophonePermission();
+        if (!req.granted) {
+          showToast('Microphone access is needed for voice input.', 'error');
+          return;
+        }
+      }
+    }
+    void nativeFiles.stopSpeaking();
     setVoiceBusy(true);
     try {
-      const spoken = await captureVoiceInput();
+      const spoken = await captureVoiceInput(voiceLang === 'auto' ? '' : voiceLang);
       if (spoken.trim()) await send(spoken);
     } catch (e: any) {
       showToast(e?.message || 'Voice input could not start.', 'error');
@@ -108,7 +146,7 @@ export function Laddu({ onClose }: { onClose: () => void }) {
     const a = m?.actions?.[idx];
     if (!a) return;
     if (accept) {
-      if (a.type === 'add_task') await addTask({ title: a.title, category: a.category, dueAt: a.dueAt, recurrence: 'none', note: a.note, phone: a.phone });
+      if (a.type === 'add_task') await addTask({ title: a.title, category: a.category, dueAt: a.dueAt, recurrence: 'none', note: a.note, phone: a.phone, contactName: a.contactName });
       else addMoney({ person: a.person, kind: a.kind, amount: a.amount, date: new Date().toISOString(), note: a.note });
       showToast('Saved.');
     }
@@ -116,12 +154,26 @@ export function Laddu({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Overlay title="Laddu AI" onClose={onClose} scroll={false}
+    <Overlay title="Laddu AI" onClose={() => { void nativeFiles.stopSpeaking(); onClose(); }} scroll={false}
       right={<View style={{ flexDirection: 'row', gap: 8 }}>
+        <IconButton icon={speakReplies ? 'volume-high-outline' : 'volume-mute-outline'} size={20} onPress={() => { const next = !speakReplies; setSpeakReplies(next); if (!next) void nativeFiles.stopSpeaking(); }} />
         <IconButton icon="trash-outline" size={20} onPress={() => Alert.alert('Clear chat?', 'Deletes the conversation from this phone.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: () => setMsgs([]) }])} />
         <IconButton icon="options-outline" size={21} onPress={() => push('ai')} />
       </View>}>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        <View style={{ paddingHorizontal: 20, paddingBottom: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Chips
+            accent={ACCENT}
+            value={voiceLang}
+            onChange={(v) => setVoiceLang(v as 'auto' | 'ta-IN' | 'en-IN')}
+            options={[
+              { key: 'auto', label: 'Auto' },
+              { key: 'ta-IN', label: 'தமிழ்' },
+              { key: 'en-IN', label: 'English' },
+            ]}
+          />
+          {voiceBusy ? <T v="cap" c="#E5484D">Listening…</T> : busy ? <T v="cap" c={ACCENT}>Thinking…</T> : null}
+        </View>
         <ScrollView ref={scroll} onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })} contentContainerStyle={{ padding: 20, gap: 12, flexGrow: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {hasKey === false && (
             <Card tint={ACCENT}><T v="h2">Connect an AI</T><T v="small" style={{ marginTop: 6, lineHeight: 19 }}>Laddu uses your own {provider.name} API key, stored encrypted on this phone. Add it once to start chatting.</T><View style={{ marginTop: 14 }}><Button title={`Add ${provider.name} key`} onPress={() => push('ai')} small /></View></Card>
@@ -130,12 +182,13 @@ export function Laddu({ onClose }: { onClose: () => void }) {
             <View style={{ alignItems: 'center', marginTop: 40, gap: 10 }}>
               <LinearGradient colors={['#7A6CFF', '#4C46D8']} style={{ width: 70, height: 70, borderRadius: 24, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="sparkles" size={32} color="#fff" /></LinearGradient>
               <T v="title" style={{ fontSize: 24 }}>Hi {profile?.name.split(' ')[0]}, I'm Laddu</T>
-              <T v="small" style={{ textAlign: 'center', maxWidth: 280, lineHeight: 20 }}>Ask me to plan your day, summarise what people owe you, or say “remind me to call Ravi tomorrow 6 PM”.</T>
+              <T v="small" style={{ textAlign: 'center', maxWidth: 280, lineHeight: 20 }}>Speak or type in Tamil, English, or Tanglish — e.g. “naalaiku 8 manikku call Ravi” or “who owes me money?”.</T>
             </View>
           )}
           {msgs.map((m) => (
             <View key={m.id} style={{ alignItems: m.role === 'user' ? 'flex-end' : 'flex-start', gap: 8 }}>
               <View style={[{ maxWidth: '86%', paddingHorizontal: 16, paddingVertical: 12, borderRadius: 22 }, m.role === 'user' ? { backgroundColor: ACCENT, borderBottomRightRadius: 6 } : [{ backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line, borderBottomLeftRadius: 6 }, shadow(0.06, 12, 4)]]}>
+                {m.clarification ? <T v="cap" c={ACCENT} style={{ marginBottom: 4 }}>FOLLOW-UP QUESTION</T> : null}
                 <T v="body" c={m.role === 'user' ? '#fff' : colors.ink} selectable style={{ lineHeight: 22 }}>{m.text}</T>
               </View>
               {m.actions?.map((a, i) => (

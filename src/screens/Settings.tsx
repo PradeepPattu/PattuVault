@@ -41,7 +41,7 @@ const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) =>
 export function Profile({ onClose }: { onClose: () => void }) {
   const { profile, settings, setProfileName, setProfilePicture, wipeAll } = useApp();
   const { files, channelInfo, clearLocalThumbPaths } = useCloudStorage();
-  const { push, clearOverlays, showToast, setTab, setStorageSection } = useUI();
+  const { push, clearOverlays, showToast, setTab, setStorageQueueOpen } = useUI();
   const [editName, setEditName] = useState(false);
   const [name, setName] = useState(profile?.name ?? '');
   const [updateState, setUpdateState] = useState<UpdateCheck | { kind: 'checking' } | { kind: 'failed'; message: string } | null>(null);
@@ -183,7 +183,7 @@ export function Profile({ onClose }: { onClose: () => void }) {
       <SectionTitle>Telegram Cloud & Storage</SectionTitle>
       <Card pad={8}>
         <Row icon="paper-plane" color="#168ACD" title="Telegram connection & channel" sub={channelInfo?.ready ? `${channelInfo.title} · Connected` : 'Configure API, test connection & channel'} onPress={() => push('telegram')} />
-        <Row icon="cloud-upload-outline" color={accents.tasks} title="Upload queue management" sub={queueCount ? `${queueCount} item(s) in queue` : 'Queue is empty'} onPress={() => { clearOverlays(); setStorageSection('queue'); setTab('storage'); }} />
+        <Row icon="cloud-upload-outline" color={accents.tasks} title="Upload queue management" sub={queueCount ? `${queueCount} item(s) in queue` : 'Queue is empty'} onPress={() => { clearOverlays(); setStorageQueueOpen(true); setTab('storage'); }} />
         <Row icon="trash-bin-outline" color={accents.vault} title="Cache management" sub="Clear local thumbnails & downloaded cache" onPress={() => { void refreshCache(); setCacheSheet(true); }} last />
       </Card>
       <SectionTitle>Data & security</SectionTitle>
@@ -200,7 +200,7 @@ export function Profile({ onClose }: { onClose: () => void }) {
           <View style={{ flex: 1 }}>
             <T v="h3">PattuVault · v{installedVersion}</T>
             <T v="small">
-              {!updateState ? 'Check GitHub Releases (PradeepPattu/PattuVault1).' :
+              {!updateState ? 'Check GitHub Releases (PradeepPattu/PattuVault).' :
                 updateState.kind === 'checking' ? 'Checking for a newer release…' :
                 updateState.kind === 'unconfigured' ? 'Update source not configured.' :
                 updateState.kind === 'current' ? `Up to date · latest release ${updateState.latestVersion}` :
@@ -566,10 +566,24 @@ export function AiScreen({ onClose }: { onClose: () => void }) {
 
   useEffect(() => { (async () => { const r: Record<string, boolean> = {}; for (const x of PROVIDERS) r[x.id] = !!(await secure.get(KEYS.ai(x.id))); setSaved(r); })(); }, []);
 
+  async function pushLadduConfig(nextKey?: string, nextProvider = settings.aiProvider, nextModels = settings.aiModels, nextShare = settings.aiShareContext) {
+    const k = nextKey ?? (await secure.get(KEYS.ai(nextProvider)));
+    if (!k) return;
+    const prov = PROVIDERS.find((x) => x.id === nextProvider);
+    nativeFiles.syncLadduConfig({
+      provider: nextProvider,
+      model: nextModels[nextProvider] || prov?.defaultModel || 'gemini-2.5-flash',
+      apiKey: k,
+      userName: profile?.name ?? 'User',
+      shareContext: nextShare,
+    });
+  }
+
   async function saveKey() {
     const k = key.trim();
     if (k.length < 20) return toast('That key looks too short.', 'error');
     await secure.set(KEYS.ai(p.id), k); setSaved({ ...saved, [p.id]: true }); setKey(''); toast(`${p.name} key saved.`);
+    void pushLadduConfig(k, p.id);
   }
   async function test() {
     const k = await secure.get(KEYS.ai(p.id));
@@ -581,19 +595,19 @@ export function AiScreen({ onClose }: { onClose: () => void }) {
   return (
     <Overlay title="Laddu AI" onClose={onClose}>
       <T v="small" style={{ marginBottom: 12, lineHeight: 19 }}>Choose which AI powers Laddu. You use your own API key, so billing and limits are controlled by your provider account.</T>
-      <Chips accent={ACCENT} value={settings.aiProvider} onChange={(k: AiProvider) => { setSettings({ aiProvider: k }); setKey(''); }} options={PROVIDERS.map((x) => ({ key: x.id, label: saved[x.id] ? `${x.name} ✓` : x.name }))} />
+      <Chips accent={ACCENT} value={settings.aiProvider} onChange={(k: AiProvider) => { setSettings({ aiProvider: k }); setKey(''); void pushLadduConfig(undefined, k); }} options={PROVIDERS.map((x) => ({ key: x.id, label: saved[x.id] ? `${x.name} ✓` : x.name }))} />
       <Card style={{ marginTop: 18 }}>
         <T v="h2">{p.name} API key</T>
         <T v="small" style={{ marginTop: 4, marginBottom: 14 }}>{saved[p.id] ? 'A key is saved on this phone. Paste a new one to replace it.' : `Get a key at ${p.keyUrl}`}</T>
         <Field value={key} onChangeText={setKey} placeholder={p.keyHint} secure autoCapitalize="none" />
-        <Field label="Model" value={settings.aiModels[p.id]} onChangeText={(v) => setSettings({ aiModels: { ...settings.aiModels, [p.id]: v.trim() } })} autoCapitalize="none" />
+        <Field label="Model" value={settings.aiModels[p.id]} onChangeText={(v) => { const nextModels = { ...settings.aiModels, [p.id]: v.trim() }; setSettings({ aiModels: nextModels }); void pushLadduConfig(undefined, p.id, nextModels); }} autoCapitalize="none" />
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1 }}><Button title="Save key" onPress={saveKey} disabled={!key} small /></View>
           <View style={{ flex: 1 }}><Button title="Test" variant="soft" onPress={test} loading={testing} small /></View>
         </View>
       </Card>
       <Card pad={8} style={{ marginTop: 14 }}>
-        <Row icon="bar-chart-outline" color={ACCENT} title="Share reminders & money summary" sub="Lets Laddu answer about your day and dues. Passwords and files are never shared." right={<Toggle value={settings.aiShareContext} onChange={(v) => setSettings({ aiShareContext: v })} />} last />
+        <Row icon="bar-chart-outline" color={ACCENT} title="Share reminders & money summary" sub="Lets Laddu answer about your day and dues. Passwords and files are never shared." right={<Toggle value={settings.aiShareContext} onChange={(v) => { setSettings({ aiShareContext: v }); void pushLadduConfig(undefined, settings.aiProvider, settings.aiModels, v); }} />} last />
       </Card>
       <T v="small" style={{ marginTop: 14, marginHorizontal: 6, lineHeight: 18, fontSize: 12.5 }}>Your key is stored in the phone's secure store and sent only to {p.name}. Because the key lives on this device, keep this app for personal use only.</T>
     </Overlay>

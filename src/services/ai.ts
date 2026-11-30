@@ -2,11 +2,11 @@ import { AiProvider, MoneyEntry, Task } from '../types';
 import { inr } from '../lib/format';
 
 export type AiAction =
-  | { type: 'add_task'; title: string; dueAt: string; category: 'general' | 'call' | 'pay' | 'meeting'; phone?: string; note?: string }
+  | { type: 'add_task'; title: string; dueAt: string; category: 'general' | 'call' | 'pay' | 'meeting'; phone?: string; contactName?: string; note?: string }
   | { type: 'add_money'; person: string; amount: number; kind: 'lent' | 'borrowed'; note?: string };
 
 export interface ChatTurn { role: 'user' | 'assistant'; text: string }
-export interface LadduResult { reply: string; actions: AiAction[] }
+export interface LadduResult { reply: string; actions: AiAction[]; clarificationNeeded?: boolean }
 
 export const PROVIDERS: { id: AiProvider; name: string; defaultModel: string; keyHint: string; keyUrl: string }[] = [
   { id: 'gemini', name: 'Gemini', defaultModel: 'gemini-2.5-flash', keyHint: 'AIza…', keyUrl: 'aistudio.google.com/apikey' },
@@ -34,14 +34,15 @@ function systemPrompt(name: string, tasks: Task[], money: MoneyEntry[], share: b
     ctx = `\n\nUser's pending reminders:\n${pending}\n\nUser's open money entries:\n${open}`;
   } else ctx = '\n\n(The user chose not to share reminders or money data with you.)';
   return `You are Laddu, the personal assistant inside the PattuVault app, talking to ${name}. Current local time: ${localIso(new Date())} (${tz}).
-Match the user's language style: Tamil, English or Tanglish (Tamil written in English letters). Be warm, short and practical.
-You can propose actions, but never claim they are done: the user must tap Confirm in the app.
+Match the user's language style: Tamil (தமிழ்), English, or Tanglish (Tamil written in English letters). Be warm, short and practical.
+If the user wants to create a reminder or record money, check whether required details (like date/time for reminders, or person/amount/lent-or-borrowed for money) are clear. If anything essential is missing or ambiguous, set "clarification": true, keep "actions": [], and ask ONE concise follow-up question in the user's language.
+You can propose validated actions, but never claim they are saved until executed/confirmed.
 Never ask for or reveal passwords, OTPs, card numbers, bank PINs or API keys.
-Respond with ONLY a JSON object, no markdown: {"reply": string, "actions": []}
+Respond with ONLY a JSON object, no markdown: {"reply": string, "clarification": boolean, "actions": []}
 Allowed actions:
-{"type":"add_task","title":string,"dueAt":"ISO-8601 with timezone offset","category":"general|call|pay|meeting","phone":string?,"note":string?}
+{"type":"add_task","title":string,"dueAt":"ISO-8601 with timezone offset","category":"general|call|pay|meeting","phone":string?,"contactName":string?,"note":string?}
 {"type":"add_money","person":string,"amount":number,"kind":"lent|borrowed","note":string?}
-Only add an action when the user clearly asked to save something. Resolve words like "tomorrow 6pm" using the current local time.${ctx}`;
+Only add an action when details are complete. Resolve relative times like "tomorrow 6pm" / "naalaiku 8 mani" / "நாளை காலை 9 மணி" using current local time.${ctx}`;
 }
 
 function parse(raw: string): LadduResult {
@@ -51,12 +52,12 @@ function parse(raw: string): LadduResult {
     const actions: AiAction[] = [];
     for (const a of Array.isArray(j.actions) ? j.actions : []) {
       if (a?.type === 'add_task' && typeof a.title === 'string' && !isNaN(Date.parse(a.dueAt))) {
-        actions.push({ type: 'add_task', title: a.title.slice(0, 180), dueAt: new Date(a.dueAt).toISOString(), category: ['call', 'pay', 'meeting'].includes(a.category) ? a.category : 'general', phone: typeof a.phone === 'string' ? a.phone : undefined, note: typeof a.note === 'string' ? a.note : undefined });
+        actions.push({ type: 'add_task', title: a.title.slice(0, 180), dueAt: new Date(a.dueAt).toISOString(), category: ['call', 'pay', 'meeting'].includes(a.category) ? a.category : 'general', phone: typeof a.phone === 'string' ? a.phone : undefined, contactName: typeof a.contactName === 'string' ? a.contactName : undefined, note: typeof a.note === 'string' ? a.note : undefined });
       } else if (a?.type === 'add_money' && typeof a.person === 'string' && Number(a.amount) > 0 && (a.kind === 'lent' || a.kind === 'borrowed')) {
         actions.push({ type: 'add_money', person: a.person.slice(0, 120), amount: Number(a.amount), kind: a.kind, note: typeof a.note === 'string' ? a.note : undefined });
       }
     }
-    return { reply: String(j.reply ?? '').trim() || '…', actions };
+    return { reply: String(j.reply ?? '').trim() || '…', actions, clarificationNeeded: !!j.clarification };
   } catch { return { reply: raw.trim(), actions: [] }; }
 }
 
@@ -80,10 +81,15 @@ async function post(url: string, headers: Record<string, string>, body: unknown)
 }
 
 export async function askLaddu(a: { provider: AiProvider; model: string; apiKey: string; history: ChatTurn[]; name: string; tasks: Task[]; money: MoneyEntry[]; shareContext: boolean }): Promise<LadduResult> {
+  const cleanKey = a.apiKey.trim();
+  const cleanModel = a.model.trim() || PROVIDERS.find((p) => p.id === a.provider)?.defaultModel || 'gemini-2.5-flash';
+  if (cleanKey.length < 15) {
+    throw new Error('Your AI API key is missing or invalid. Update it in Profile → Laddu AI.');
+  }
   const system = systemPrompt(a.name, a.tasks, a.money, a.shareContext);
   const turns = a.history.slice(-12);
   if (a.provider === 'gemini') {
-    const d = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(a.model)}:generateContent`, { 'x-goog-api-key': a.apiKey }, {
+    const d = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`, { 'x-goog-api-key': cleanKey }, {
       systemInstruction: { parts: [{ text: system }] },
       contents: turns.map((t) => ({ role: t.role === 'user' ? 'user' : 'model', parts: [{ text: t.text }] })),
       generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
@@ -91,14 +97,14 @@ export async function askLaddu(a: { provider: AiProvider; model: string; apiKey:
     return parse((d.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join(''));
   }
   if (a.provider === 'openai') {
-    const d = await post('https://api.openai.com/v1/chat/completions', { Authorization: `Bearer ${a.apiKey}` }, {
-      model: a.model, temperature: 0.4, response_format: { type: 'json_object' },
+    const d = await post('https://api.openai.com/v1/chat/completions', { Authorization: `Bearer ${cleanKey}` }, {
+      model: cleanModel, temperature: 0.4, response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: system }, ...turns.map((t) => ({ role: t.role, content: t.text }))],
     });
     return parse(d.choices?.[0]?.message?.content ?? '');
   }
-  const d = await post('https://api.anthropic.com/v1/messages', { 'x-api-key': a.apiKey, 'anthropic-version': '2023-06-01' }, {
-    model: a.model, max_tokens: 1200, system, messages: turns.map((t) => ({ role: t.role, content: t.text })),
+  const d = await post('https://api.anthropic.com/v1/messages', { 'x-api-key': cleanKey, 'anthropic-version': '2023-06-01' }, {
+    model: cleanModel, max_tokens: 1200, system, messages: turns.map((t) => ({ role: t.role, content: t.text })),
   });
   return parse((d.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join(''));
 }

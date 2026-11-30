@@ -14,7 +14,17 @@ import {
   storeBackupKey,
   TelegramBackupInfo,
 } from '../services/backup';
-import { setupNotifications } from '../services/notifications';
+import {
+  AppPermissionsSnapshot,
+  grantContactsPermission,
+  grantExactAlarmPermission,
+  grantMicrophonePermission,
+  grantNotificationsPermission,
+  grantPhotosPermission,
+  grantVideosPermission,
+  inspectAppPermissions,
+  PermissionEntry,
+} from '../services/permissions';
 import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, savePin } from '../services/security';
 import { telegramStorage, TelegramAccount, TelegramAuthStatus } from '../services/telegram';
 import { useCloudStorage } from '../state/cloudStorage';
@@ -55,9 +65,6 @@ const ORDER: Step[] = [
   'permissions',
 ];
 
-type Permission = { granted: boolean; canAskAgain: boolean };
-type Permissions = { notifications: Permission; contacts: Permission; exactAlarms: Permission };
-
 function StepView({ children, k }: { children: React.ReactNode; k: string }) {
   const p = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -91,26 +98,55 @@ function PermissionCard({
 }: {
   title: string;
   description: string;
-  permission: Permission;
+  permission: PermissionEntry;
   busy: boolean;
   onRequest: () => void;
   onSettings: () => void;
 }) {
+  const statusLabel =
+    permission.state === 'granted'
+      ? 'Granted'
+      : permission.state === 'partial'
+        ? 'Partially granted'
+        : permission.state === 'permanently_denied'
+          ? 'Permanently denied'
+          : 'Not granted';
+  const statusColor =
+    permission.state === 'granted'
+      ? colors.success
+      : permission.state === 'partial'
+        ? colors.warn
+        : permission.state === 'permanently_denied'
+          ? colors.danger
+          : colors.muted;
   return (
     <Card pad={13} r={18} style={{ marginBottom: 9 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <T v="h3" style={{ flex: 1 }}>{title}</T>
-        <T v="cap" c={permission.granted ? colors.success : colors.muted}>{permission.granted ? 'Granted' : 'Not granted'}</T>
+        <T v="cap" c={statusColor}>{statusLabel}</T>
       </View>
-      <T v="cap" style={{ marginTop: 4, marginBottom: 10, lineHeight: 17 }}>{description}</T>
-      {!permission.granted && (
-        <Button
-          title={permission.canAskAgain ? 'Allow' : 'Open settings'}
-          variant="soft"
-          small
-          loading={busy}
-          onPress={permission.canAskAgain ? onRequest : onSettings}
-        />
+      <T v="cap" style={{ marginTop: 4, marginBottom: permission.state === 'granted' ? 2 : 10, lineHeight: 17 }}>{description}</T>
+      {permission.state !== 'granted' && (
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <Button
+              title={
+                permission.state === 'partial'
+                  ? 'Select more / Allow all'
+                  : permission.canAskAgain
+                    ? 'Allow'
+                    : 'Open settings'
+              }
+              variant="soft"
+              small
+              loading={busy}
+              onPress={permission.canAskAgain ? onRequest : onSettings}
+            />
+          </View>
+          {permission.state === 'partial' && (
+            <Button title="Settings" variant="ghost" small onPress={onSettings} />
+          )}
+        </View>
       )}
     </Card>
   );
@@ -145,10 +181,13 @@ export function Onboarding() {
   const [bioOk, setBioOk] = useState(false);
   const [enableBio, setEnableBio] = useState(false);
   const [permissionBusy, setPermissionBusy] = useState<string | null>(null);
-  const [permissions, setPermissions] = useState<Permissions>({
-    notifications: { granted: false, canAskAgain: true },
-    contacts: { granted: false, canAskAgain: true },
-    exactAlarms: { granted: Platform.OS !== 'android', canAskAgain: true },
+  const [permissions, setPermissions] = useState<AppPermissionsSnapshot>({
+    photos: { state: 'denied', granted: false, canAskAgain: true },
+    videos: { state: 'denied', granted: false, canAskAgain: true },
+    notifications: { state: 'denied', granted: false, canAskAgain: true },
+    contacts: { state: 'denied', granted: false, canAskAgain: true },
+    exactAlarms: { state: Platform.OS !== 'android' ? 'granted' : 'denied', granted: Platform.OS !== 'android', canAskAgain: true },
+    microphone: { state: 'denied', granted: false, canAskAgain: true },
   });
 
   useEffect(() => { biometricAvailable().then(setBioOk); }, []);
@@ -368,41 +407,51 @@ export function Onboarding() {
 
   async function refreshPermissions() {
     try {
-      const [notifications, contacts] = await Promise.all([
-        Notifications.getPermissionsAsync(),
-        Contacts.getPermissionsAsync(),
-      ]);
-      const exactAlarms = Platform.OS === 'android'
-        ? await telegramStorage.checkExactAlarmPermission().then((granted) => ({ granted, canAskAgain: true }))
-        : { granted: true, canAskAgain: true };
-      setPermissions({
-        notifications: { granted: notifications.granted, canAskAgain: notifications.canAskAgain },
-        contacts: { granted: contacts.granted, canAskAgain: contacts.canAskAgain },
-        exactAlarms,
-      });
+      setPermissions(await inspectAppPermissions());
     } catch {
       toast('Could not read one or more permission states. Android has not confirmed them.', 'error');
     }
   }
 
+  async function requestPhotosPermission() {
+    setPermissionBusy('photos');
+    try { await grantPhotosPermission(); await refreshPermissions(); }
+    catch { toast('Could not request Photos permission.', 'error'); }
+    finally { setPermissionBusy(null); }
+  }
+
+  async function requestVideosPermission() {
+    setPermissionBusy('videos');
+    try { await grantVideosPermission(); await refreshPermissions(); }
+    catch { toast('Could not request Videos permission.', 'error'); }
+    finally { setPermissionBusy(null); }
+  }
+
   async function requestNotificationPermission() {
     setPermissionBusy('notifications');
-    try { await setupNotifications(); await refreshPermissions(); }
+    try { await grantNotificationsPermission(); await refreshPermissions(); }
     catch { toast('Could not request notification permission.', 'error'); }
     finally { setPermissionBusy(null); }
   }
 
   async function requestContactsPermission() {
     setPermissionBusy('contacts');
-    try { await Contacts.requestPermissionsAsync(); await refreshPermissions(); }
+    try { await grantContactsPermission(); await refreshPermissions(); }
     catch { toast('Could not request Contacts permission.', 'error'); }
+    finally { setPermissionBusy(null); }
+  }
+
+  async function requestMicrophonePerm() {
+    setPermissionBusy('microphone');
+    try { await grantMicrophonePermission(); await refreshPermissions(); }
+    catch { toast('Could not request Microphone permission.', 'error'); }
     finally { setPermissionBusy(null); }
   }
 
   async function requestExactAlarmPermission() {
     setPermissionBusy('exactAlarms');
     try {
-      await telegramStorage.openExactAlarmSettings();
+      await grantExactAlarmPermission();
       await refreshPermissions();
     } catch { toast('Could not open Android exact-alarm settings.', 'error'); }
     finally { setPermissionBusy(null); }
@@ -688,20 +737,32 @@ export function Onboarding() {
               <IconBadge icon="shield-checkmark" color={ACCENT} size={62} />
               <T v="title" style={{ marginTop: 18 }}>App permissions</T>
               <T v="small" style={{ marginTop: 8, marginBottom: 18, fontSize: 14.5, lineHeight: 20 }}>
-                Grant only what you want to use. You can continue without any optional permission.
+                Grant each permission individually as needed. Nothing is uploaded automatically — you choose what enters PattuVault.
               </T>
-              <PermissionCard title="Notifications" description="Show reminders you create in PattuVault." permission={permissions.notifications} busy={permissionBusy === 'notifications'} onRequest={requestNotificationPermission} onSettings={openPermissionSettings} />
+              <PermissionCard
+                title="Photos"
+                description="View phone photos inside Storage (Phone Photos) so you can select specific pictures to back up. Supports Android partial access."
+                permission={permissions.photos}
+                busy={permissionBusy === 'photos'}
+                onRequest={requestPhotosPermission}
+                onSettings={openPermissionSettings}
+              />
+              <PermissionCard
+                title="Videos"
+                description="View phone videos inside Storage (Phone Videos) so you can select specific videos to back up. Supports Android partial access."
+                permission={permissions.videos}
+                busy={permissionBusy === 'videos'}
+                onRequest={requestVideosPermission}
+                onSettings={openPermissionSettings}
+              />
+              <PermissionCard title="Notifications" description="Show reminders and real alarms you create in PattuVault." permission={permissions.notifications} busy={permissionBusy === 'notifications'} onRequest={requestNotificationPermission} onSettings={openPermissionSettings} />
               <PermissionCard title="Contacts" description="Let you pick a contact when adding a reminder or money entry. Contacts stay on this device." permission={permissions.contacts} busy={permissionBusy === 'contacts'} onRequest={requestContactsPermission} onSettings={openPermissionSettings} />
               {Platform.OS === 'android' && (
-                <PermissionCard title="Exact reminders" description="Allow Android to deliver scheduled reminders at their set time. You can still use the app if this stays off." permission={permissions.exactAlarms} busy={permissionBusy === 'exactAlarms'} onRequest={requestExactAlarmPermission} onSettings={requestExactAlarmPermission} />
+                <PermissionCard title="Exact reminders" description="Allow Android to deliver scheduled reminders and alarms at their exact time." permission={permissions.exactAlarms} busy={permissionBusy === 'exactAlarms'} onRequest={requestExactAlarmPermission} onSettings={requestExactAlarmPermission} />
               )}
-              <Card pad={13} r={18} style={{ marginTop: 8, marginBottom: 18 }}>
-                <T v="cap" style={{ lineHeight: 18 }}>
-                  Photos and documents are accessed only through Android’s system file picker when you choose a file. No broad media permission is needed. Fingerprint is optional and handled separately above.
-                </T>
-              </Card>
+              <PermissionCard title="Microphone (Laddu AI)" description="Optional voice input for Tamil and English Laddu AI commands when you tap the mic." permission={permissions.microphone} busy={permissionBusy === 'microphone'} onRequest={requestMicrophonePerm} onSettings={openPermissionSettings} />
               <Button title="Finish setup" icon="checkmark" onPress={finishOnboarding} loading={busy} />
-              <View style={{ marginTop: 8 }}><Button title="Skip permissions and finish" variant="ghost" onPress={finishOnboarding} disabled={busy} /></View>
+              <View style={{ marginTop: 8 }}><Button title="Skip / Grant later and finish" variant="ghost" onPress={finishOnboarding} disabled={busy} /></View>
             </View>
           )}
         </StepView>

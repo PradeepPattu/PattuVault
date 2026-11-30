@@ -5,73 +5,40 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.View
 import android.widget.RemoteViews
 import com.pattu.pattuvault.R
+import com.pattu.pattuvault.laddu.LadduNativeStore
+import com.pattu.pattuvault.laddu.LadduVoiceActivity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 object WidgetRenderer {
-  const val ACTION_WIDGET_ACTION = "com.pattu.pattuvault.WIDGET_ACTION"
-  const val EXTRA_WIDGET_ID = "pv_widget_id"
-  const val EXTRA_WIDGET_KIND = "pv_widget_kind"
-  const val EXTRA_OP = "pv_widget_op"
-
-  private const val OP_NEXT = "next"
-  private const val OP_PREV = "prev"
-  private const val OP_REFRESH = "refresh"
-  private const val OP_PRIVACY = "privacy"
-
-  private val INK = Color.rgb(30, 41, 59)
+  private val INK = Color.rgb(15, 23, 42)
   private val INK_OK = Color.rgb(5, 150, 105)
   private val INK_WARN = Color.rgb(220, 38, 38)
   private val INK_MUTED = Color.rgb(100, 116, 139)
+  private const val DEFAULT_CAP_BYTES = 100.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0 // 100 TB
 
   private fun data(context: Context): JSONObject = try {
-    JSONObject(context.getSharedPreferences("pattuvault_widget_data", 0).getString("payload", "{}") ?: "{}")
+    JSONObject(
+      context.getSharedPreferences("pattuvault_widget_data", Context.MODE_PRIVATE)
+        .getString("payload", "{}") ?: "{}"
+    )
   } catch (_: Exception) {
     JSONObject()
-  }
-
-  private fun statePrefs(context: Context) =
-    context.getSharedPreferences("pattuvault_widget_ui", Context.MODE_PRIVATE)
-
-  private fun providerFor(kind: String): Class<*> = when (kind) {
-    "reminders" -> ReminderWidgetProvider::class.java
-    "payments" -> PaymentWidgetProvider::class.java
-    "quick" -> QuickActionsWidgetProvider::class.java
-    "voice" -> VoiceWidgetProvider::class.java
-    else -> DashboardWidgetProvider::class.java
-  }
-
-  fun handleAction(context: Context, intent: Intent) {
-    val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-    val kind = intent.getStringExtra(EXTRA_WIDGET_KIND) ?: "dashboard"
-    val op = intent.getStringExtra(EXTRA_OP) ?: OP_NEXT
-    val prefs = statePrefs(context)
-    val pageKey = "page_$widgetId"
-    val curPage = prefs.getInt(pageKey, 0)
-
-    when (op) {
-      OP_NEXT -> prefs.edit().putInt(pageKey, curPage + 1).apply()
-      OP_PREV -> prefs.edit().putInt(pageKey, curPage - 1).apply()
-      OP_PRIVACY -> {
-        val masked = prefs.getBoolean("masked_$widgetId", false)
-        prefs.edit().putBoolean("masked_$widgetId", !masked).apply()
-      }
-      OP_REFRESH -> Unit
-    }
-
-    val manager = AppWidgetManager.getInstance(context)
-    if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-      refresh(context, manager, intArrayOf(widgetId), kind)
-    } else {
-      refreshAll(context)
-    }
   }
 
   fun refreshAll(context: Context) {
@@ -84,261 +51,404 @@ object WidgetRenderer {
   }
 
   fun refresh(context: Context, manager: AppWidgetManager, ids: IntArray, kind: String) {
+    if (ids.isEmpty()) return
     val root = data(context)
-    val prefs = statePrefs(context)
     ids.forEach { id ->
-      val page = prefs.getInt("page_$id", 0)
-      val masked = prefs.getBoolean("masked_$id", false)
-      val views = RemoteViews(context.packageName, R.layout.pv_widget_glass)
+      val opts = manager.getAppWidgetOptions(id)
+      val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 180)
+      val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 140)
+      val availH = maxOf(maxH, minH)
 
-      views.setTextViewText(R.id.pv_widget_btn_privacy, if (masked) "🔒" else "👁")
-
-      if (masked) {
-        base(v = views, icon = "🔒", title = "PattuVault Hidden", badge = "MASKED", subtitle = "Private details masked on Home screen")
-        rows(
-          views,
-          listOf(
-            Pair("••• Reminders, Payments & Cloud safe", INK_MUTED),
-            Pair("Tap 👁 above to reveal details", INK),
-            Pair("Stays on Home screen — never opens app", INK_MUTED)
+      val views = when (kind) {
+        "dashboard" -> RemoteViews(context.packageName, R.layout.pv_widget_storage).also {
+          renderStorage(context, it, root, availH)
+        }
+        "reminders" -> RemoteViews(context.packageName, R.layout.pv_widget_reminders).also {
+          renderTodayReminders(it, root, availH)
+        }
+        "payments" -> RemoteViews(context.packageName, R.layout.pv_widget_payment).also {
+          renderPayments(it, root, availH)
+        }
+        "voice" -> RemoteViews(context.packageName, R.layout.pv_widget_voice).also { v ->
+          renderVoice(context, v, availH)
+          // Strictly launch ONLY the home voice overlay activity (never MainActivity).
+          val voiceIntent = Intent(context, LadduVoiceActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+          }
+          val pi = PendingIntent.getActivity(
+            context,
+            ("laddu_voice_$id").hashCode(),
+            voiceIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
           )
-        )
-        views.setTextViewText(R.id.pv_widget_footer, "Privacy mask on · Tap 👁 to show")
-      } else {
-        when (kind) {
-          "reminders" -> renderReminders(views, root, page)
-          "payments" -> renderPayments(views, root, page)
-          "voice" -> renderVoice(views, root, page)
-          else -> renderDashboardOrQuick(views, root, kind, page)
+          v.setOnClickPendingIntent(R.id.pv_voice_root, pi)
+          v.setOnClickPendingIntent(R.id.pv_voice_cta, pi)
+        }
+        else -> RemoteViews(context.packageName, R.layout.pv_widget_quick_actions).also {
+          renderSummary(it, root, availH)
         }
       }
-
-      // All clicks stay strictly inside the widget (Broadcast only — never launch MainActivity).
-      views.setOnClickPendingIntent(R.id.pv_widget_root, actionPending(context, id, kind, OP_NEXT))
-      views.setOnClickPendingIntent(R.id.pv_widget_btn_next, actionPending(context, id, kind, OP_NEXT))
-      views.setOnClickPendingIntent(R.id.pv_widget_btn_prev, actionPending(context, id, kind, OP_PREV))
-      views.setOnClickPendingIntent(R.id.pv_widget_btn_refresh, actionPending(context, id, kind, OP_REFRESH))
-      views.setOnClickPendingIntent(R.id.pv_widget_btn_privacy, actionPending(context, id, kind, OP_PRIVACY))
-
-      val options = manager.getAppWidgetOptions(id)
-      val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 180)
-      views.setViewVisibility(R.id.pv_widget_row2, if (height < 115) View.GONE else View.VISIBLE)
-      views.setViewVisibility(R.id.pv_widget_row3, if (height < 155) View.GONE else View.VISIBLE)
+      // Storage, Reminder, Payment, and Summary widgets deliberately have ZERO PendingIntents (never open PattuVault).
       manager.updateAppWidget(id, views)
     }
   }
 
-  private fun actionPending(context: Context, widgetId: Int, kind: String, op: String): PendingIntent {
-    val intent = Intent(context, providerFor(kind)).apply {
-      action = ACTION_WIDGET_ACTION
-      putExtra(EXTRA_WIDGET_ID, widgetId)
-      putExtra(EXTRA_WIDGET_KIND, kind)
-      putExtra(EXTRA_OP, op)
+  private fun renderStorage(context: Context, v: RemoteViews, root: JSONObject, availH: Int) {
+    val storage = root.optJSONObject("storage")
+    val usedBytes = (storage?.optDouble("usedBytes", 0.0) ?: 0.0).coerceAtLeast(0.0)
+    val capBytes = storage?.optDouble("capBytes", 0.0)?.takeIf { it > 0.0 } ?: DEFAULT_CAP_BYTES
+    val availBytes = (capBytes - usedBytes).coerceAtLeast(0.0)
+    val filesCount = storage?.optInt("filesCount", 0) ?: 0
+    val photosCount = storage?.optInt("photosCount", 0) ?: 0
+    val videosCount = storage?.optInt("videosCount", 0) ?: 0
+    val docsCount = (filesCount - photosCount - videosCount).coerceAtLeast(0)
+
+    v.setTextViewText(R.id.pv_storage_badge, "${formatBytes(capBytes)} Cap")
+    v.setTextViewText(R.id.pv_storage_used, formatBytes(usedBytes))
+    v.setTextViewText(R.id.pv_storage_avail, "Available: ${formatBytes(availBytes)}")
+    v.setTextViewText(R.id.pv_storage_total, "Total: ${formatBytes(capBytes)}")
+    v.setTextViewText(R.id.pv_storage_meta, "$photosCount photos · $videosCount videos · $docsCount docs")
+    v.setViewVisibility(R.id.pv_storage_meta, if (availH < 138) View.GONE else View.VISIBLE)
+    v.setImageViewBitmap(R.id.pv_storage_ring, createStorageRingBitmap(context, usedBytes, capBytes))
+  }
+
+  private fun createStorageRingBitmap(context: Context, usedBytes: Double, totalBytes: Double): Bitmap {
+    val density = context.resources.displayMetrics.density
+    val sizePx = (94f * density).toInt().coerceAtLeast(168)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val stroke = sizePx * 0.115f
+    val pad = stroke / 2f + 6f
+    val rect = RectF(pad, pad, sizePx - pad, sizePx - pad)
+
+    val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = stroke
+      color = Color.rgb(226, 232, 240)
     }
-    return PendingIntent.getBroadcast(
-      context,
-      "$kind:$widgetId:$op".hashCode(),
-      intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-  }
+    canvas.drawArc(rect, 0f, 360f, false, trackPaint)
 
-  private fun base(v: RemoteViews, icon: String, title: String, badge: String, subtitle: String) {
-    v.setTextViewText(R.id.pv_widget_icon, icon)
-    v.setTextViewText(R.id.pv_widget_title, title)
-    v.setTextViewText(R.id.pv_widget_badge, badge)
-    v.setTextViewText(R.id.pv_widget_subtitle, subtitle)
-  }
-
-  private fun rows(v: RemoteViews, lines: List<Pair<String, Int>>) {
-    val ids = intArrayOf(R.id.pv_widget_row1, R.id.pv_widget_row2, R.id.pv_widget_row3)
-    ids.forEachIndexed { index, viewId ->
-      val line = lines.getOrNull(index)
-      v.setTextViewText(viewId, line?.first ?: "")
-      v.setTextColor(viewId, line?.second ?: INK)
+    val rawFraction = if (totalBytes > 0.0) (usedBytes / totalBytes).coerceIn(0.0, 1.0) else 0.0
+    val sweep = when {
+      usedBytes <= 0.0 -> 0f
+      rawFraction * 360.0 < 10.0 -> 10f
+      else -> (rawFraction * 360.0).toFloat()
     }
-  }
-
-  private fun renderDashboardOrQuick(v: RemoteViews, root: JSONObject, kind: String, rawPage: Int) {
-    val viewIdx = ((rawPage % 3) + 3) % 3
-    when (viewIdx) {
-      0 -> {
-        val tasks = root.optJSONArray("tasks") ?: JSONArray()
-        var pendingCount = 0
-        for (i in 0 until tasks.length()) {
-          if (tasks.optJSONObject(i)?.optBoolean("done", false) == false) pendingCount++
-        }
-        val money = root.optJSONArray("money") ?: JSONArray()
-        val storage = root.optJSONObject("storage")
-        val filesCount = storage?.optInt("filesCount", 0) ?: 0
-        val usedStr = formatBytes(storage?.optDouble("usedBytes", 0.0) ?: 0.0)
-        base(
-          v,
-          if (kind == "quick") "✨" else "🏠",
-          if (kind == "quick") "Quick Overview" else "Dashboard",
-          "1 / 3",
-          "Private • Live Widget"
-        )
-        rows(
-          v,
-          listOf(
-            Pair("☁️  Storage: $filesCount files · $usedStr used", INK),
-            Pair("⏰  Reminders: $pendingCount pending", if (pendingCount > 0) INK_OK else INK_MUTED),
-            Pair("💳  Money records: ${money.length()} tracked", INK)
-          )
-        )
-        v.setTextViewText(R.id.pv_widget_footer, "Tap card or ‹ › for Reminders & Payments")
+    if (sweep > 0f) {
+      val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = stroke
+        strokeCap = Paint.Cap.ROUND
+        color = if (rawFraction > 0.85) Color.rgb(220, 38, 38) else Color.rgb(67, 56, 202)
       }
-      1 -> renderReminders(v, root, 0, "2 / 3")
-      else -> renderPayments(v, root, 0, "3 / 3")
+      canvas.drawArc(rect, -90f, sweep, false, fillPaint)
     }
+
+    val pctLabel = when {
+      usedBytes <= 0.0 -> "0%"
+      rawFraction * 100.0 < 0.01 -> "<0.01%"
+      rawFraction * 100.0 < 1.0 -> String.format(Locale.US, "%.2f%%", rawFraction * 100.0)
+      rawFraction * 100.0 < 10.0 -> String.format(Locale.US, "%.1f%%", rawFraction * 100.0)
+      else -> String.format(Locale.US, "%.0f%%", rawFraction * 100.0)
+    }
+
+    val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = if (pctLabel.length > 5) sizePx * 0.165f else sizePx * 0.21f
+      typeface = Typeface.DEFAULT_BOLD
+      textAlign = Paint.Align.CENTER
+    }
+    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(100, 116, 139)
+      textSize = sizePx * 0.115f
+      typeface = Typeface.DEFAULT_BOLD
+      textAlign = Paint.Align.CENTER
+    }
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+    canvas.drawText(pctLabel, cx, cy + pctPaint.textSize * 0.18f, pctPaint)
+    canvas.drawText("USED", cx, cy + pctPaint.textSize * 0.92f, subPaint)
+    return bmp
   }
 
-  private fun renderReminders(v: RemoteViews, root: JSONObject, rawPage: Int, customBadge: String? = null) {
+  private fun renderTodayReminders(v: RemoteViews, root: JSONObject, availH: Int) {
     if (root.optBoolean("locked", false)) {
-      base(v, "🔒", "Reminders", "LOCKED", "Unlock PattuVault once to refresh")
-      rows(v, listOf(Pair("Your reminders stay private while locked", INK_MUTED)))
-      v.setTextViewText(R.id.pv_widget_footer, "Tap 👁 to mask · Stays on Home screen")
+      v.setTextViewText(R.id.pv_rem_badge, "Locked")
+      v.setViewVisibility(R.id.pv_rem_list, View.GONE)
+      v.setViewVisibility(R.id.pv_rem_empty, View.VISIBLE)
+      v.setTextViewText(R.id.pv_rem_empty_title, "Reminders protected")
+      v.setTextViewText(R.id.pv_rem_empty_sub, "Unlock PattuVault once to sync")
       return
     }
+
     val all = root.optJSONArray("tasks") ?: JSONArray()
-    val pending = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
-      .filter { !it.optBoolean("done", false) }
-      .sortedBy { it.optString("dueAt") }
-    val now = System.currentTimeMillis()
-    val overdue = pending.count { parseDate(it.optString("dueAt")) < now }
-    val pageCount = ((pending.size + 2) / 3).coerceAtLeast(1)
-    val page = ((rawPage % pageCount) + pageCount) % pageCount
-    val slice = pending.drop(page * 3).take(3)
+    val todayCal = Calendar.getInstance()
+    val todayYear = todayCal.get(Calendar.YEAR)
+    val todayDay = todayCal.get(Calendar.DAY_OF_YEAR)
 
-    base(
-      v,
-      "⏰",
-      "Reminders",
-      customBadge ?: "${pending.size}",
-      if (overdue > 0) "$overdue overdue • ${pending.size} pending" else "${pending.size} upcoming reminders"
-    )
-    val lines = slice.map { task ->
-      val late = parseDate(task.optString("dueAt")) < now
-      val alarm = task.optBoolean("alarm", false)
-      val prefix = when {
-        late -> "🔴 "
-        alarm -> "🔔 "
-        else -> "🟢 "
+    val todaysTasks = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
+      .filter { task ->
+        if (task.optBoolean("done", false)) return@filter false
+        val ms = parseDate(task.optString("dueAt"))
+        if (ms == Long.MAX_VALUE) return@filter false
+        val c = Calendar.getInstance().apply { timeInMillis = ms }
+        c.get(Calendar.YEAR) == todayYear && c.get(Calendar.DAY_OF_YEAR) == todayDay
       }
-      val time = formatDate(task.optString("dueAt"))
-      Pair(
-        "$prefix${task.optString("title", "Reminder")} · $time",
-        if (late) INK_WARN else INK
-      )
-    }
-    rows(v, if (lines.isEmpty()) listOf(Pair("✨ All caught up — no pending reminders", INK_OK)) else lines)
-    v.setTextViewText(
-      R.id.pv_widget_footer,
-      if (customBadge != null) "Tap › for Payments · Red = overdue" else "Page ${page + 1}/$pageCount · Tap ‹ › to browse"
-    )
-  }
+      .sortedBy { parseDate(it.optString("dueAt")) }
 
-  private fun renderPayments(v: RemoteViews, root: JSONObject, rawPage: Int, customBadge: String? = null) {
-    if (root.optBoolean("locked", false)) {
-      base(v, "🔒", "Payments", "LOCKED", "Unlock PattuVault once to refresh")
-      rows(v, listOf(Pair("Your payment records stay private while locked", INK_MUTED)))
-      v.setTextViewText(R.id.pv_widget_footer, "Tap 👁 to mask · Stays on Home screen")
+    val now = System.currentTimeMillis()
+    v.setTextViewText(
+      R.id.pv_rem_badge,
+      if (todaysTasks.isEmpty()) "Clear" else "${todaysTasks.size} Due"
+    )
+
+    if (todaysTasks.isEmpty()) {
+      v.setViewVisibility(R.id.pv_rem_list, View.GONE)
+      v.setViewVisibility(R.id.pv_rem_empty, View.VISIBLE)
+      v.setTextViewText(R.id.pv_rem_empty_title, "No reminders today")
+      v.setTextViewText(R.id.pv_rem_empty_sub, "You're all caught up")
       return
     }
+
+    v.setViewVisibility(R.id.pv_rem_list, View.VISIBLE)
+    v.setViewVisibility(R.id.pv_rem_empty, View.GONE)
+
+    val rowIds = arrayOf(
+      Triple(R.id.pv_rem_row1, R.id.pv_rem_time1, Pair(R.id.pv_rem_title1, R.id.pv_rem_contact1)),
+      Triple(R.id.pv_rem_row2, R.id.pv_rem_time2, Pair(R.id.pv_rem_title2, R.id.pv_rem_contact2)),
+      Triple(R.id.pv_rem_row3, R.id.pv_rem_time3, Pair(R.id.pv_rem_title3, R.id.pv_rem_contact3))
+    )
+
+    rowIds.forEachIndexed { idx, ids ->
+      val task = todaysTasks.getOrNull(idx)
+      val hideForSize = (idx == 1 && availH < 125) || (idx == 2 && availH < 175)
+      if (task == null || hideForSize) {
+        v.setViewVisibility(ids.first, View.GONE)
+      } else {
+        v.setViewVisibility(ids.first, View.VISIBLE)
+        val ms = parseDate(task.optString("dueAt"))
+        val overdue = ms < now
+        v.setTextViewText(ids.second, formatTimeOnly(ms))
+        v.setTextColor(ids.second, if (overdue) INK_WARN else Color.rgb(67, 56, 202))
+        v.setTextViewText(ids.third.first, task.optString("title", "Reminder"))
+        v.setTextColor(ids.third.first, INK)
+
+        val contact = task.optString("contactName", "").trim()
+        if (contact.isNotEmpty()) {
+          v.setViewVisibility(ids.third.second, View.VISIBLE)
+          v.setTextViewText(ids.third.second, contact)
+        } else {
+          v.setViewVisibility(ids.third.second, View.GONE)
+        }
+      }
+    }
+  }
+
+  private fun renderPayments(v: RemoteViews, root: JSONObject, availH: Int) {
+    if (root.optBoolean("locked", false)) {
+      v.setTextViewText(R.id.pv_pay_badge, "Locked")
+      v.setTextViewText(R.id.pv_pay_paid_val, "—")
+      v.setTextViewText(R.id.pv_pay_pending_val, "—")
+      v.setTextViewText(R.id.pv_pay_row1, "Unlock PattuVault once to refresh summary")
+      v.setTextViewText(R.id.pv_pay_row2, "")
+      return
+    }
+
     val all = root.optJSONArray("money") ?: JSONArray()
-    var lent = 0.0
-    var borrowed = 0.0
-    val openEntries = mutableListOf<Pair<String, Int>>()
+    val todayCal = Calendar.getInstance()
+    val todayYear = todayCal.get(Calendar.YEAR)
+    val todayDay = todayCal.get(Calendar.DAY_OF_YEAR)
+
+    var paidToday = 0.0
+    var paidTotal = 0.0
+    var pendingTotal = 0.0
+    var totalTxns = 0
+    val latestLines = mutableListOf<Pair<String, Int>>()
+
     for (i in 0 until all.length()) {
       val m = all.optJSONObject(i) ?: continue
+      totalTxns++
+      val amount = m.optDouble("amount", 0.0).coerceAtLeast(0.0)
       val payments = m.optJSONArray("payments") ?: JSONArray()
-      var paid = 0.0
-      for (j in 0 until payments.length()) paid += payments.optJSONObject(j)?.optDouble("amount", 0.0) ?: 0.0
-      val remaining = (m.optDouble("amount", 0.0) - paid).coerceAtLeast(0.0)
-      if (remaining <= 0) continue
-      val isLent = m.optString("kind") == "lent"
-      if (isLent) lent += remaining else borrowed += remaining
-      val due = m.optString("dueDate")
-      val late = due.isNotBlank() && parseDate(due) < System.currentTimeMillis()
-      val tag = if (isLent) "↑ Receive" else "↓ Pay"
-      openEntries.add(
-        Pair(
-          (if (late) "🔴 " else if (isLent) "🟢 " else "🟠 ") +
-            "${m.optString("person", "Entry")} · $tag ₹${String.format(Locale.US, "%.0f", remaining)}",
-          if (late) INK_WARN else INK
-        )
-      )
+      var paidForEntry = 0.0
+      for (j in 0 until payments.length()) {
+        val p = payments.optJSONObject(j) ?: continue
+        val amt = p.optDouble("amount", 0.0).coerceAtLeast(0.0)
+        paidForEntry += amt
+        val pMs = parseDate(p.optString("date"))
+        if (pMs != Long.MAX_VALUE) {
+          val c = Calendar.getInstance().apply { timeInMillis = pMs }
+          if (c.get(Calendar.YEAR) == todayYear && c.get(Calendar.DAY_OF_YEAR) == todayDay) {
+            paidToday += amt
+          }
+        }
+      }
+      paidTotal += paidForEntry.coerceAtMost(amount)
+      val remaining = (amount - paidForEntry).coerceAtLeast(0.0)
+      pendingTotal += remaining
+
+      if (latestLines.size < 2) {
+        val person = m.optString("person", "Entry")
+        val isLent = m.optString("kind") == "lent"
+        val line = if (remaining > 0.0) {
+          val tag = if (isLent) "Receive" else "Pay"
+          "$person · $tag ${formatInr(remaining)}"
+        } else {
+          "$person · Settled ${formatInr(amount)}"
+        }
+        val color = if (remaining <= 0.0) INK_OK else if (!isLent) INK_WARN else INK
+        latestLines.add(line to color)
+      }
     }
 
-    val pageCount = ((openEntries.size + 2) / 3).coerceAtLeast(1)
-    val page = ((rawPage % pageCount) + pageCount) % pageCount
-    val slice = openEntries.drop(page * 3).take(3)
+    v.setTextViewText(R.id.pv_pay_badge, "$totalTxns txns")
+    if (paidToday > 0.0) {
+      v.setTextViewText(R.id.pv_pay_paid_label, "PAID TODAY")
+      v.setTextViewText(R.id.pv_pay_paid_val, formatInr(paidToday))
+    } else {
+      v.setTextViewText(R.id.pv_pay_paid_label, "TOTAL PAID")
+      v.setTextViewText(R.id.pv_pay_paid_val, formatInr(paidTotal))
+    }
+    v.setTextViewText(R.id.pv_pay_pending_val, formatInr(pendingTotal))
 
-    base(
-      v,
-      "💳",
-      "Payment Tracker",
-      customBadge ?: "${openEntries.size}",
-      "Receive ₹${"%.0f".format(Locale.US, lent)}  •  Pay ₹${"%.0f".format(Locale.US, borrowed)}"
-    )
-    rows(v, if (slice.isEmpty()) listOf(Pair("🎉 No pending dues", INK_OK)) else slice)
+    if (availH < 125) {
+      v.setViewVisibility(R.id.pv_pay_rows, View.GONE)
+    } else {
+      v.setViewVisibility(R.id.pv_pay_rows, View.VISIBLE)
+      val r1 = latestLines.getOrNull(0)
+      val r2 = latestLines.getOrNull(1)
+      v.setTextViewText(R.id.pv_pay_row1, r1?.first ?: "No payment entries yet")
+      v.setTextColor(R.id.pv_pay_row1, r1?.second ?: INK_MUTED)
+      if (r2 != null && availH >= 155) {
+        v.setViewVisibility(R.id.pv_pay_row2, View.VISIBLE)
+        v.setTextViewText(R.id.pv_pay_row2, r2.first)
+        v.setTextColor(R.id.pv_pay_row2, r2.second)
+      } else {
+        v.setViewVisibility(R.id.pv_pay_row2, View.GONE)
+      }
+    }
+  }
+
+  private fun renderSummary(v: RemoteViews, root: JSONObject, availH: Int) {
+    val tasks = root.optJSONArray("tasks") ?: JSONArray()
+    val todayCal = Calendar.getInstance()
+    val todayYear = todayCal.get(Calendar.YEAR)
+    val todayDay = todayCal.get(Calendar.DAY_OF_YEAR)
+    var todayCount = 0
+    for (i in 0 until tasks.length()) {
+      val t = tasks.optJSONObject(i) ?: continue
+      if (t.optBoolean("done", false)) continue
+      val ms = parseDate(t.optString("dueAt"))
+      if (ms != Long.MAX_VALUE) {
+        val c = Calendar.getInstance().apply { timeInMillis = ms }
+        if (c.get(Calendar.YEAR) == todayYear && c.get(Calendar.DAY_OF_YEAR) == todayDay) todayCount++
+      }
+    }
+
+    val money = root.optJSONArray("money") ?: JSONArray()
+    var pendingAmt = 0.0
+    for (i in 0 until money.length()) {
+      val m = money.optJSONObject(i) ?: continue
+      val amt = m.optDouble("amount", 0.0)
+      val pays = m.optJSONArray("payments") ?: JSONArray()
+      var paid = 0.0
+      for (j in 0 until pays.length()) paid += pays.optJSONObject(j)?.optDouble("amount", 0.0) ?: 0.0
+      pendingAmt += (amt - paid).coerceAtLeast(0.0)
+    }
+
+    val storage = root.optJSONObject("storage")
+    val filesCount = storage?.optInt("filesCount", 0) ?: 0
+    val used = formatBytes(storage?.optDouble("usedBytes", 0.0) ?: 0.0)
+
+    v.setTextViewText(R.id.pv_summary_row1, "Storage: $used ($filesCount files)")
+    v.setTextViewText(R.id.pv_summary_row2, "Today's reminders: $todayCount scheduled")
+    v.setTextViewText(R.id.pv_summary_row3, "Pending payments: ${formatInr(pendingAmt)}")
+    v.setViewVisibility(R.id.pv_summary_row3, if (availH < 130) View.GONE else View.VISIBLE)
+  }
+
+  private fun renderVoice(context: Context, v: RemoteViews, availH: Int) {
+    val status = LadduNativeStore.getVoiceStatus(context)
+    val reply = LadduNativeStore.getVoiceReply(context).trim()
+    val cfg = LadduNativeStore.loadConfig(context)
+    val keyReady = cfg != null && cfg.apiKey.isNotBlank()
+
+    val pillText = when {
+      !keyReady -> "Setup"
+      status == "listening" -> "Listening…"
+      status == "processing" -> "Thinking…"
+      else -> "Ready"
+    }
+    v.setTextViewText(R.id.pv_voice_status_pill, pillText)
+
+    val replyText = when {
+      !keyReady -> "Add an AI key in PattuVault → Profile → AI Assistant"
+      status == "listening" -> "Listening to your voice…"
+      status == "processing" -> "Thinking about your request…"
+      reply.isNotEmpty() -> reply
+      else -> "Say \"Naalaiku 7 mani alarm vai\" or \"Arun ku 500 kuduthen\""
+    }
+    v.setTextViewText(R.id.pv_voice_reply, replyText)
+    v.setViewVisibility(R.id.pv_voice_reply, if (availH < 115) View.GONE else View.VISIBLE)
     v.setTextViewText(
-      R.id.pv_widget_footer,
-      if (customBadge != null) "Tap › for Overview · Red = overdue" else "Page ${page + 1}/$pageCount · Tap ‹ › to browse"
+      R.id.pv_voice_cta_label,
+      when (status) {
+        "listening" -> "Listening…"
+        "processing" -> "Processing…"
+        else -> "Speak with Laddu"
+      }
     )
   }
 
-  private fun renderVoice(v: RemoteViews, root: JSONObject, rawPage: Int) {
-    val storage = root.optJSONObject("storage")
-    val filesCount = storage?.optInt("filesCount", 0) ?: 0
-    val backedUp = storage?.optInt("backedUpCount", 0) ?: 0
-    val used = formatBytes(storage?.optDouble("usedBytes", 0.0) ?: 0.0)
-    val card = ((rawPage % 2) + 2) % 2
-    if (card == 0) {
-      base(v, "☁️", "Cloud Storage", "LIVE", "Telegram Private Vault")
-      rows(
-        v,
-        listOf(
-          Pair("📦  $used used · $filesCount total items", INK),
-          Pair("🖼️  ${storage?.optInt("photosCount", 0) ?: 0} photos · 🎬 ${storage?.optInt("videosCount", 0) ?: 0} videos", INK),
-          Pair("✅  $backedUp synced to PattuVault Storage", INK_OK)
-        )
-      )
-      v.setTextViewText(R.id.pv_widget_footer, "Tap card for Quick Summary")
-    } else {
-      renderDashboardOrQuick(v, root, "quick", 0)
+  private fun formatInr(value: Double): String {
+    val nf = NumberFormat.getNumberInstance(Locale("en", "IN")).apply {
+      maximumFractionDigits = 0
     }
+    return "₹${nf.format(value)}"
   }
 
   private fun formatBytes(bytes: Double): String {
     if (bytes <= 0.0) return "0 B"
-    if (bytes < 1024.0) return "${bytes.toInt()} B"
-    if (bytes < 1024.0 * 1024.0) return String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    if (bytes < 1024.0 * 1024.0 * 1024.0) return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    val tb = gb * 1024.0
+    return when {
+      bytes < kb -> "${bytes.toInt()} B"
+      bytes < mb -> String.format(Locale.US, "%.1f KB", bytes / kb)
+      bytes < gb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+      bytes < tb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+      else -> String.format(Locale.US, "%.2f TB", bytes / tb)
+    }
   }
 
   private fun parseDate(value: String): Long {
-    val patterns = listOf(
+    if (value.isBlank()) return Long.MAX_VALUE
+    val utcPatterns = listOf(
       "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
       "yyyy-MM-dd'T'HH:mm:ssXXX",
       "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-      "yyyy-MM-dd'T'HH:mm:ss'Z'",
-      "yyyy-MM-dd"
+      "yyyy-MM-dd'T'HH:mm:ss'Z'"
     )
-    for (pattern in patterns) {
+    for (pattern in utcPatterns) {
       try {
         val format = SimpleDateFormat(pattern, Locale.US)
-        format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.parse(value)?.time ?: continue
+      } catch (_: Exception) { }
+    }
+    val localPatterns = listOf("yyyy-MM-dd HH:mm", "yyyy-MM-dd")
+    for (pattern in localPatterns) {
+      try {
+        val format = SimpleDateFormat(pattern, Locale.US)
         return format.parse(value)?.time ?: continue
       } catch (_: Exception) { }
     }
     return Long.MAX_VALUE
   }
 
-  private fun formatDate(value: String): String = try {
-    SimpleDateFormat("dd MMM, h:mm a", Locale.getDefault()).format(Date(parseDate(value)))
+  private fun formatTimeOnly(ms: Long): String = try {
+    SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ms))
   } catch (_: Exception) {
     ""
   }

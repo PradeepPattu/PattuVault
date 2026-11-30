@@ -1,9 +1,9 @@
 <resources>
   <string name="app_name">PattuVault</string>
   <string name="expo_system_ui_user_interface_style" translatable="false">light</string>
-  <string name="pv_widget_reminders_description">Reminders</string>
-  <string name="pv_widget_payment_description">Payment tracker</string>
-  <string name="pv_widget_quick_actions_description">PattuVault quick access</string>
-  <string name="pv_widget_dashboard_description">PattuVault dashboard overview</string>
-  <string name="pv_widget_voice_description">Talk to Laddu voice shortcut</string>
+  <string name="pv_widget_reminders_description">Today\'s reminders (Display only)</string>
+  <string name="pv_widget_payment_description">Payment tracker (Display only)</string>
+  <string name="pv_widget_quick_actions_description">PattuVault summary (Display only)</string>
+  <string name="pv_widget_dashboard_description">PattuVault storage volume (Display only)</string>
+  <string name="pv_widget_voice_description">Laddu AI voice assistant</string>
 </resources>

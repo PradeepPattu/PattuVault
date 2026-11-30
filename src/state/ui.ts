@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { TabKey } from '../theme';
 
 export type OverlayKey = 'profile' | 'laddu' | 'backup' | 'security' | 'ai' | 'telegram';
-export type StorageSectionKey = 'overview' | 'photos' | 'videos' | 'files' | 'folders' | 'queue';
+export type StorageSectionKey = 'photos' | 'videos' | 'documents';
 interface Toast { id: number; msg: string; kind: 'ok' | 'error' | 'info' }
 
 interface UI {
@@ -10,6 +10,8 @@ interface UI {
   setTab: (t: TabKey) => void;
   storageSection: StorageSectionKey;
   setStorageSection: (s: StorageSectionKey) => void;
+  storageQueueOpen: boolean;
+  setStorageQueueOpen: (v: boolean) => void;
   drawer: boolean;
   setDrawer: (v: boolean) => void;
   stack: OverlayKey[];
@@ -31,6 +33,8 @@ export const useUI = create<UI>((set, get) => ({
   setTab: (tab) => set({ tab }),
   storageSection: 'photos',
   setStorageSection: (storageSection) => set({ storageSection }),
+  storageQueueOpen: false,
+  setStorageQueueOpen: (storageQueueOpen) => set({ storageQueueOpen }),
   drawer: false,
   setDrawer: (drawer) => set({ drawer }),
   stack: [],

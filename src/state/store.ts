@@ -70,7 +70,13 @@ interface AppState {
 }
 
 export const useApp = create<AppState>((set, get) => {
-  const bump = (p: Partial<AppState>) => set({ ...p, revision: get().revision + 1 } as Partial<AppState>);
+  const bump = (p: Partial<AppState>) => {
+    set({ ...p, revision: get().revision + 1 } as Partial<AppState>);
+    const next = get();
+    if (next.profile && (p.tasks !== undefined || p.money !== undefined)) {
+      syncHomeWidgets(next.tasks, next.money, next.phase === 'locked', useCloudStorage.getState().files);
+    }
+  };
 
   return {
     phase: 'boot',

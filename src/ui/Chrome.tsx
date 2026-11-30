@@ -22,6 +22,7 @@ export function Page({ title, subtitle, accent = ACCENT, children, onRefresh, re
         {headerLeft ?? <IconButton icon="grid-outline" onPress={() => setDrawer(true)} />}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           {headerRight}
+          <IconButton icon="sparkles-outline" color={ACCENT} onPress={() => push('laddu')} />
           {!hideAvatar && (
             <Pressable onPress={() => push('profile')} style={[{ borderRadius: 24, borderWidth: 2, borderColor: '#fff' }, shadow(0.15, 14, 5)]} accessibilityLabel="Profile">
               <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={42} accent={accent} />

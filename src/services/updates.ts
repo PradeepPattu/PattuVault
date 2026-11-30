@@ -1,6 +1,6 @@
 import { nativeFiles, UpdateDownloadProgress } from './nativeFiles';
 
-export const UPDATE_SOURCE = { owner: 'PradeepPattu', repo: 'PattuVault1' } as const;
+export const UPDATE_SOURCE = { owner: 'PradeepPattu', repo: 'PattuVault' } as const;
 
 export type UpdateCheck =
   | { kind: 'unconfigured' }

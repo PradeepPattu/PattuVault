@@ -14,6 +14,9 @@ import { Storage } from './src/screens/Storage';
 import { Tasks } from './src/screens/Tasks';
 import { Vault } from './src/screens/Vault';
 import { useAutoBackup } from './src/services/autobackup';
+import { PROVIDERS } from './src/services/ai';
+import { nativeFiles } from './src/services/nativeFiles';
+import { KEYS, secure } from './src/services/secure';
 import { isLockSuspended } from './src/services/security';
 import { telegramStorage } from './src/services/telegram';
 import { syncHomeWidgets } from './src/services/widgetBridge';
@@ -29,11 +32,72 @@ import { NavBar } from './src/ui/NavBar';
 const SCREENS: Record<TabKey, React.ComponentType> = { storage: Storage, money: Money, home: Home, tasks: Tasks, vault: Vault };
 const TAB_ORDER: TabKey[] = ['storage', 'money', 'home', 'tasks', 'vault'];
 
+let nativeSyncBusy = false;
+async function syncNativeBridgeAndDrainActions() {
+  if (nativeSyncBusy) return;
+  nativeSyncBusy = true;
+  try {
+    const s = useApp.getState();
+    if (!s.profile) return;
+    try {
+      const provider = s.settings.aiProvider;
+      const apiKey = await secure.get(KEYS.ai(provider));
+      if (apiKey) {
+        const pInfo = PROVIDERS.find((x) => x.id === provider);
+        nativeFiles.syncLadduConfig({
+          provider,
+          model: s.settings.aiModels[provider] || pInfo?.defaultModel || 'gemini-2.5-flash',
+          apiKey,
+          userName: s.profile.name || 'User',
+          shareContext: s.settings.aiShareContext,
+        });
+      }
+    } catch { /* ignore native AI config sync errors */ }
+
+    if (s.phase !== 'ready') return;
+    try {
+      const raw = await nativeFiles.drainPendingNativeActions();
+      const list = JSON.parse(raw || '[]');
+      if (Array.isArray(list) && list.length > 0) {
+        for (const a of list) {
+          if (!a || typeof a !== 'object') continue;
+          if (a.type === 'add_task' && a.title) {
+            if (a.id) await nativeFiles.cancelTaskAlarm(String(a.id)).catch(() => {});
+            await useApp.getState().addTask({
+              title: String(a.title),
+              category: 'general',
+              dueAt: String(a.dueAt || new Date(Date.now() + 3600000).toISOString()),
+              alarm: !!a.alarm,
+              recurrence: 'none',
+              contactName: a.contactName ? String(a.contactName) : undefined,
+            });
+          } else if (a.type === 'add_money' && a.person && Number(a.amount) > 0) {
+            useApp.getState().addMoney({
+              person: String(a.person),
+              kind: a.kind === 'borrowed' ? 'borrowed' : 'lent',
+              amount: Number(a.amount),
+              date: new Date().toISOString(),
+              dueDate: a.dueDate ? String(a.dueDate) : undefined,
+              note: 'Added via Laddu Voice widget',
+            });
+          }
+        }
+        const cur = useApp.getState();
+        syncHomeWidgets(cur.tasks, cur.money, cur.phase === 'locked', useCloudStorage.getState().files);
+      }
+    } catch { /* ignore pending native action drain errors */ }
+  } finally {
+    nativeSyncBusy = false;
+  }
+}
+
 function Shell() {
   const { tab, setTab, drawer, setDrawer, stack, push, pop, clearOverlays } = useUI();
   const lock = useApp((s) => s.lock);
   const locked = useApp((s) => s.phase === 'locked');
   const filesCount = useCloudStorage((s) => s.files.length);
+  const backedUpCount = useCloudStorage((s) => s.files.filter((f) => f.uploadStatus === 'backed_up').length);
+  const usedBytes = useCloudStorage((s) => s.files.reduce((sum, f) => sum + Math.max(0, f.size || 0), 0));
   const { width } = useWindowDimensions();
   const prevTabRef = useRef<TabKey>(tab);
   const slideX = useRef(new Animated.Value(0)).current;
@@ -120,7 +184,7 @@ function Shell() {
   useEffect(() => {
     const s = useApp.getState();
     if (s.profile) syncHomeWidgets(s.tasks, s.money, s.phase === 'locked', useCloudStorage.getState().files);
-  }, [filesCount]);
+  }, [filesCount, backedUpCount, usedBytes]);
 
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener(() => { clearOverlays(); setTab('tasks'); });
@@ -188,6 +252,12 @@ export default function App() {
   }, [hasProfile, blockShots]);
 
   useEffect(() => {
+    if (phase === 'ready') {
+      void syncNativeBridgeAndDrainActions();
+    }
+  }, [phase]);
+
+  useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => {
       const s = useApp.getState();
       if (st === 'background') {
@@ -205,6 +275,11 @@ export default function App() {
         if (s.phase === 'ready' && !isLockSuspended() && timeout > 0 && leftAt.current && Date.now() - leftAt.current >= timeout * 1000) {
           useUI.getState().clearOverlays();
           s.lock();
+        } else {
+          void syncNativeBridgeAndDrainActions();
+          if (s.profile) {
+            syncHomeWidgets(s.tasks, s.money, s.phase === 'locked', useCloudStorage.getState().files);
+          }
         }
       }
     });
