@@ -12,7 +12,16 @@ import { performBackup, performCommonBackup, retrieveAllFromTelegram } from '../
 import { clearBackupKey, exportBackupFile, findLatestTelegramBackup, getStoredBackupKey, importBackupFile, restoreFromTelegram, storeBackupKey, TelegramBackupInfo } from '../services/backup';
 import { BackupKey, makeBackupKey } from '../lib/crypto';
 import { CacheInfo, nativeFiles } from '../services/nativeFiles';
-import { setupNotifications } from '../services/notifications';
+import {
+  AppPermissionsSnapshot,
+  grantContactsPermission,
+  grantExactAlarmPermission,
+  grantMicrophonePermission,
+  grantNotificationsPermission,
+  grantPhotosPermission,
+  grantVideosPermission,
+  inspectAppPermissions,
+} from '../services/permissions';
 import { KEYS, secure } from '../services/secure';
 import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, PinLength, pinLength, savePin, verifyPin } from '../services/security';
 import { telegramStorage, TelegramAccount, TelegramAuthStatus } from '../services/telegram';
@@ -42,7 +51,14 @@ export function Profile({ onClose }: { onClose: () => void }) {
   const [cacheSheet, setCacheSheet] = useState(false);
   const [cacheInfo, setCacheInfo] = useState<CacheInfo | null>(null);
   const [permSheet, setPermSheet] = useState(false);
-  const [perms, setPerms] = useState({ notifications: false, contacts: false, exactAlarms: Platform.OS !== 'android' });
+  const [perms, setPerms] = useState<AppPermissionsSnapshot>({
+    photos: { state: 'denied', granted: false, canAskAgain: true },
+    videos: { state: 'denied', granted: false, canAskAgain: true },
+    notifications: { state: 'denied', granted: false, canAskAgain: true },
+    contacts: { state: 'denied', granted: false, canAskAgain: true },
+    exactAlarms: { state: Platform.OS !== 'android' ? 'granted' : 'denied', granted: Platform.OS !== 'android', canAskAgain: true },
+    microphone: { state: 'denied', granted: false, canAskAgain: true },
+  });
 
   const lastBackup = settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))}` : 'Never backed up';
   const installedVersion = Constants.expoConfig?.version ?? '0.0.0';
@@ -55,9 +71,7 @@ export function Profile({ onClose }: { onClose: () => void }) {
 
   async function refreshPerms() {
     try {
-      const [n, c] = await Promise.all([Notifications.getPermissionsAsync(), Contacts.getPermissionsAsync()]);
-      const exact = Platform.OS === 'android' ? await telegramStorage.checkExactAlarmPermission().catch(() => false) : true;
-      setPerms({ notifications: n.granted, contacts: c.granted, exactAlarms: exact });
+      setPerms(await inspectAppPermissions());
     } catch { /* ignore */ }
   }
 
@@ -255,9 +269,41 @@ export function Profile({ onClose }: { onClose: () => void }) {
       </Sheet>
       <Sheet visible={permSheet} onClose={() => setPermSheet(false)} title="Permissions">
         <Card pad={8} style={{ marginBottom: 14 }}>
-          <Row icon="notifications-outline" color={accents.tasks} title="Notifications" sub={perms.notifications ? 'Granted' : 'Not granted'} right={!perms.notifications ? <Button title="Allow" small variant="soft" onPress={async () => { await setupNotifications(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} />
-          <Row icon="people-outline" color={accents.money} title="Contacts" sub={perms.contacts ? 'Granted' : 'Not granted'} right={!perms.contacts ? <Button title="Allow" small variant="soft" onPress={async () => { await Contacts.requestPermissionsAsync(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} />
-          <Row icon="alarm-outline" color={accents.storage} title="Exact reminders" sub={perms.exactAlarms ? 'Granted' : 'Not granted'} right={!perms.exactAlarms ? <Button title="Allow" small variant="soft" onPress={async () => { await telegramStorage.openExactAlarmSettings(); await refreshPerms(); }} /> : <Ionicons name="checkmark-circle" size={20} color={colors.success} />} last />
+          {[
+            { icon: 'images-outline' as const, color: accents.storage, title: 'Photos', entry: perms.photos, onGrant: async () => { await grantPhotosPermission(); await refreshPerms(); } },
+            { icon: 'videocam-outline' as const, color: '#0A84FF', title: 'Videos', entry: perms.videos, onGrant: async () => { await grantVideosPermission(); await refreshPerms(); } },
+            { icon: 'notifications-outline' as const, color: accents.tasks, title: 'Notifications', entry: perms.notifications, onGrant: async () => { await grantNotificationsPermission(); await refreshPerms(); } },
+            { icon: 'people-outline' as const, color: accents.money, title: 'Contacts', entry: perms.contacts, onGrant: async () => { await grantContactsPermission(); await refreshPerms(); } },
+            { icon: 'alarm-outline' as const, color: '#FF6B35', title: 'Exact reminders', entry: perms.exactAlarms, onGrant: async () => { await grantExactAlarmPermission(); await refreshPerms(); } },
+            { icon: 'mic-outline' as const, color: ACCENT, title: 'Microphone (Laddu AI)', entry: perms.microphone, onGrant: async () => { await grantMicrophonePermission(); await refreshPerms(); } },
+          ].map((item, idx, arr) => {
+            const label =
+              item.entry.state === 'granted' ? 'Granted' :
+              item.entry.state === 'partial' ? 'Partially granted' :
+              item.entry.state === 'permanently_denied' ? 'Blocked in settings' : 'Not granted';
+            return (
+              <Row
+                key={item.title}
+                icon={item.icon}
+                color={item.color}
+                title={item.title}
+                sub={label}
+                last={idx === arr.length - 1}
+                right={
+                  item.entry.state === 'granted' ? (
+                    <Ionicons name="checkmark-circle" size={20} color={colors.success} />
+                  ) : (
+                    <Button
+                      title={item.entry.state === 'partial' ? 'Select more' : item.entry.canAskAgain ? 'Allow' : 'Settings'}
+                      small
+                      variant="soft"
+                      onPress={() => void (item.entry.canAskAgain ? item.onGrant() : Linking.openSettings())}
+                    />
+                  )
+                }
+              />
+            );
+          })}
         </Card>
         <Button title="Open Android app settings" icon="settings-outline" variant="soft" onPress={() => void Linking.openSettings()} />
       </Sheet>
