@@ -9,12 +9,16 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -36,13 +40,13 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Floating translucent voice assistant activity launched strictly by the Laddu AI home widget.
- * Never opens MainActivity; executes validated actions natively, schedules exact alarms,
- * updates widgets immediately, and speaks replies back in Tamil/English.
+ * Floating frosted-glass voice assistant launched strictly by the Laddu AI home widget.
+ * Uses inline SpeechRecognizer (never opens the external Google Voice Search popup or MainActivity),
+ * executes validated actions natively, schedules exact alarms, updates all home widgets immediately,
+ * and speaks replies back in Tamil/English.
  */
 class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
   companion object {
-    private const val REQ_SPEECH = 7401
     private const val REQ_MIC = 7402
   }
 
@@ -51,6 +55,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
   private var ttsReady = false
   private var ttsMuted = false
 
+  private var speechRecognizer: SpeechRecognizer? = null
   private var voiceLang = "auto" // "auto" | "ta-IN" | "en-IN"
   private var isListening = false
   private var isThinking = false
@@ -60,6 +65,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
   private val turns = mutableListOf<Turn>()
 
   private lateinit var statusPill: TextView
+  private lateinit var liveSpeechText: TextView
   private lateinit var langAutoBtn: TextView
   private lateinit var langTaBtn: TextView
   private lateinit var langEnBtn: TextView
@@ -67,6 +73,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
   private lateinit var transcriptBox: LinearLayout
   private lateinit var transcriptScroll: ScrollView
   private lateinit var speakBtn: TextView
+  private lateinit var quickInput: EditText
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -78,7 +85,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       turns.add(
         Turn(
           "assistant",
-          "No AI API key configured yet. Open PattuVault → Profile → AI Assistant to save your Gemini, OpenAI, or Claude key.",
+          "No AI API key configured yet. Open PattuVault → Profile → Laddu AI to save your Gemini, OpenAI, or Claude key.",
           "Setup Needed"
         )
       )
@@ -90,12 +97,11 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       turns.add(
         Turn(
           "assistant",
-          "Vanakkam ${cfg.userName}! Ask me in தமிழ் or English to add a reminder, alarm, or payment.",
+          "Vanakkam ${cfg.userName}! Ask me in தமிழ் or English to add a reminder, alarm, or money entry.",
           "Laddu Ready"
         )
       )
       renderTranscript()
-      // Auto-begin listening when invoked from home screen widget
       beginListening()
     }
   }
@@ -106,6 +112,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
 
   override fun onDestroy() {
     destroyed = true
+    stopInlineRecognizer()
     LadduNativeStore.saveWidgetVoiceState(
       this,
       "idle",
@@ -134,16 +141,17 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
     val scrim = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
-      setBackgroundColor(Color.argb(145, 15, 23, 42))
-      setPadding(dp(18), dp(36), dp(18), dp(36))
+      setBackgroundColor(Color.argb(120, 10, 15, 32))
+      setPadding(dp(16), dp(32), dp(16), dp(32))
       setOnClickListener { finish() }
     }
 
     val card = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      background = pillBg(Color.WHITE, Color.rgb(226, 232, 240), 24)
+      // Apple-style frosted light glass overlay
+      background = pillBg(Color.argb(238, 248, 250, 255), Color.argb(230, 255, 255, 255), 28)
       setPadding(dp(18), dp(16), dp(18), dp(16))
-      elevation = dp(12).toFloat()
+      elevation = dp(16).toFloat()
       isClickable = true
       isFocusable = true
     }
@@ -164,9 +172,9 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       setTextColor(Color.rgb(15, 23, 42))
     }
     val sub = TextView(this).apply {
-      text = "Home assistant · தமிழ் & English"
-      textSize = 12f
-      setTextColor(Color.rgb(100, 116, 139))
+      text = "Home screen assistant · தமிழ் & English"
+      textSize = 11.5f
+      setTextColor(Color.rgb(71, 85, 105))
     }
     titleCol.addView(title)
     titleCol.addView(sub)
@@ -176,7 +184,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       textSize = 11f
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(Color.rgb(79, 70, 229))
-      background = pillBg(Color.rgb(238, 242, 255), Color.rgb(199, 210, 254), 12)
+      background = pillBg(Color.argb(170, 238, 242, 255), Color.argb(200, 199, 210, 254), 12)
       setPadding(dp(10), dp(4), dp(10), dp(4))
     }
 
@@ -186,7 +194,7 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(Color.rgb(71, 85, 105))
       gravity = Gravity.CENTER
-      background = pillBg(Color.rgb(241, 245, 249), Color.rgb(226, 232, 240), 16)
+      background = pillBg(Color.argb(180, 241, 245, 249), Color.argb(210, 226, 232, 240), 16)
       val lp = LinearLayout.LayoutParams(dp(32), dp(32))
       lp.marginStart = dp(8)
       layoutParams = lp
@@ -232,10 +240,10 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
 
     // Transcript box
     transcriptScroll = ScrollView(this).apply {
-      val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230))
+      val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200))
       lp.topMargin = dp(12)
       layoutParams = lp
-      background = pillBg(Color.rgb(248, 250, 252), Color.rgb(226, 232, 240), 16)
+      background = pillBg(Color.argb(165, 255, 255, 255), Color.argb(210, 226, 232, 240), 18)
       setPadding(dp(12), dp(10), dp(12), dp(10))
     }
     transcriptBox = LinearLayout(this).apply {
@@ -244,20 +252,82 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
     transcriptScroll.addView(transcriptBox)
     card.addView(transcriptScroll)
 
-    // Speak button
+    // Live inline speech preview bar (no external Google popup)
+    liveSpeechText = TextView(this).apply {
+      visibility = View.GONE
+      textSize = 13f
+      setTypeface(typeface, Typeface.BOLD)
+      setTextColor(Color.rgb(5, 150, 105))
+      background = pillBg(Color.argb(180, 236, 253, 245), Color.argb(200, 167, 243, 208), 14)
+      setPadding(dp(12), dp(8), dp(12), dp(8))
+      val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+      lp.topMargin = dp(8)
+      layoutParams = lp
+    }
+    card.addView(liveSpeechText)
+
+    // Quick inline type-and-send row
+    val inputRow = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+      lp.topMargin = dp(10)
+      layoutParams = lp
+    }
+    quickInput = EditText(this).apply {
+      hint = "Or type a command…"
+      textSize = 13.5f
+      setTextColor(Color.rgb(15, 23, 42))
+      setHintTextColor(Color.rgb(100, 116, 139))
+      background = pillBg(Color.argb(200, 255, 255, 255), Color.argb(220, 203, 213, 225), 14)
+      setPadding(dp(12), dp(9), dp(12), dp(9))
+      maxLines = 2
+      imeOptions = EditorInfo.IME_ACTION_SEND
+      val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+      layoutParams = lp
+      setOnEditorActionListener { _, actionId, _ ->
+        if (actionId == EditorInfo.IME_ACTION_SEND) {
+          submitTypedPrompt()
+          true
+        } else false
+      }
+    }
+    val sendBtn = TextView(this).apply {
+      text = "Send"
+      textSize = 13f
+      setTypeface(typeface, Typeface.BOLD)
+      setTextColor(Color.WHITE)
+      gravity = Gravity.CENTER
+      background = pillBg(Color.rgb(79, 70, 229), Color.TRANSPARENT, 14)
+      setPadding(dp(14), dp(10), dp(14), dp(10))
+      val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+      lp.marginStart = dp(8)
+      layoutParams = lp
+      setOnClickListener { submitTypedPrompt() }
+    }
+    inputRow.addView(quickInput)
+    inputRow.addView(sendBtn)
+    card.addView(inputRow)
+
+    // Speak / Stop button
     speakBtn = TextView(this).apply {
-      text = "🎙  Tap to Speak / Reply"
+      text = "🎙  Tap to Speak"
       textSize = 15f
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(Color.WHITE)
       gravity = Gravity.CENTER
-      background = pillBg(Color.rgb(79, 70, 229), Color.TRANSPARENT, 16)
-      setPadding(dp(16), dp(14), dp(16), dp(14))
+      background = pillBg(Color.rgb(79, 70, 229), Color.TRANSPARENT, 18)
+      setPadding(dp(16), dp(13), dp(16), dp(13))
       val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-      lp.topMargin = dp(14)
+      lp.topMargin = dp(10)
       layoutParams = lp
       setOnClickListener {
-        if (!isListening && !isThinking) beginListening()
+        if (isThinking) return@setOnClickListener
+        if (isListening) {
+          try { speechRecognizer?.stopListening() } catch (_: Throwable) { }
+        } else {
+          beginListening()
+        }
       }
     }
     card.addView(speakBtn)
@@ -265,6 +335,16 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
     val cardLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     scrim.addView(card, cardLp)
     setContentView(scrim)
+  }
+
+  private fun submitTypedPrompt() {
+    val msg = quickInput.text?.toString()?.trim().orEmpty()
+    if (msg.isEmpty() || isThinking) return
+    quickInput.setText("")
+    if (isListening) stopInlineRecognizer()
+    turns.add(Turn("user", msg))
+    renderTranscript()
+    processWithAi(msg)
   }
 
   private fun space(widthPx: Int): View = View(this).apply {
@@ -283,8 +363,8 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
 
   private fun styleChip(tv: TextView, active: Boolean) {
     tv.background = pillBg(
-      if (active) Color.rgb(79, 70, 229) else Color.rgb(241, 245, 249),
-      if (active) Color.rgb(79, 70, 229) else Color.rgb(226, 232, 240),
+      if (active) Color.rgb(79, 70, 229) else Color.argb(180, 241, 245, 249),
+      if (active) Color.rgb(79, 70, 229) else Color.argb(210, 203, 213, 225),
       12
     )
     tv.setTextColor(if (active) Color.WHITE else Color.rgb(51, 65, 85))
@@ -304,11 +384,16 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       statusPill.text = label
       statusPill.setTextColor(fg)
       speakBtn.text = when {
-        isListening -> "🎙  Listening…"
+        isListening -> "⏹  Listening… (Tap to Finish)"
         isThinking -> "✨  Laddu is thinking…"
         else -> "🎙  Tap to Speak / Reply"
       }
-      speakBtn.alpha = if (isListening || isThinking) 0.72f else 1f
+      speakBtn.background = pillBg(
+        if (isListening) Color.rgb(5, 150, 105) else Color.rgb(79, 70, 229),
+        Color.TRANSPARENT,
+        18
+      )
+      speakBtn.alpha = if (isThinking) 0.72f else 1f
     }
   }
 
@@ -358,6 +443,19 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
     }
   }
 
+  private fun stopInlineRecognizer() {
+    isListening = false
+    runOnUiThread {
+      liveSpeechText.visibility = View.GONE
+      liveSpeechText.text = ""
+      try {
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+      } catch (_: Throwable) { }
+      speechRecognizer = null
+    }
+  }
+
   private fun beginListening() {
     val cfg = LadduNativeStore.loadConfig(this)
     if (cfg == null || cfg.apiKey.isBlank()) {
@@ -370,37 +468,104 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
       requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
       return
     }
+    if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+      updateStatus("Type Below", Color.rgb(217, 119, 6))
+      turns.add(Turn("assistant", "On-device speech service is unavailable. Type your command below and tap Send.", "Voice Unavailable"))
+      renderTranscript()
+      return
+    }
+
     try { tts?.stop() } catch (_: Throwable) { }
+    stopInlineRecognizer()
+
     isListening = true
     updateStatus("Listening…", Color.rgb(5, 150, 105))
+    liveSpeechText.visibility = View.VISIBLE
+    liveSpeechText.text = "🎙 Listening… speak now"
     LadduNativeStore.saveWidgetVoiceState(this, "listening", "Listening to your voice…")
     WidgetRenderer.refreshAll(this)
 
+    val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+    speechRecognizer = recognizer
+    recognizer.setRecognitionListener(object : RecognitionListener {
+      override fun onReadyForSpeech(params: Bundle?) {
+        if (destroyed) return
+        liveSpeechText.visibility = View.VISIBLE
+        liveSpeechText.text = "🎙 Listening… speak now"
+      }
+
+      override fun onBeginningOfSpeech() {}
+      override fun onRmsChanged(rmsdB: Float) {}
+      override fun onBufferReceived(buffer: ByteArray?) {}
+
+      override fun onEndOfSpeech() {
+        if (destroyed) return
+        liveSpeechText.text = "Processing speech…"
+      }
+
+      override fun onPartialResults(partialResults: Bundle?) {
+        if (destroyed) return
+        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+        if (!text.isNullOrBlank()) {
+          liveSpeechText.visibility = View.VISIBLE
+          liveSpeechText.text = "“$text”"
+        }
+      }
+
+      override fun onResults(results: Bundle?) {
+        if (destroyed) return
+        val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+        stopInlineRecognizer()
+        if (heard.isBlank()) {
+          updateStatus("Ready", Color.rgb(79, 70, 229))
+          LadduNativeStore.saveWidgetVoiceState(this@LadduVoiceActivity, "idle", "Tap to speak")
+          WidgetRenderer.refreshAll(this@LadduVoiceActivity)
+          return
+        }
+        turns.add(Turn("user", heard))
+        renderTranscript()
+        processWithAi(heard)
+      }
+
+      override fun onError(error: Int) {
+        if (destroyed) return
+        stopInlineRecognizer()
+        val msg = when (error) {
+          SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap Speak or type below."
+          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Enable Microphone permission for PattuVault."
+          SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition needs network. You can type below."
+          else -> "Tap Speak again or type your command below."
+        }
+        updateStatus("Ready", Color.rgb(79, 70, 229))
+        liveSpeechText.visibility = View.VISIBLE
+        liveSpeechText.text = msg
+        LadduNativeStore.saveWidgetVoiceState(this@LadduVoiceActivity, "idle", msg.take(120))
+        WidgetRenderer.refreshAll(this@LadduVoiceActivity)
+      }
+
+      override fun onEvent(eventType: Int, params: Bundle?) {}
+    })
+
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      val prompt = when (voiceLang) {
-        "ta-IN" -> "தமிழில் பேசுங்கள் · Laddu AI"
-        "en-IN" -> "Speak in English · Laddu AI"
-        else -> "Speak in தமிழ் or English · Laddu AI"
-      }
-      putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+      putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
       if (voiceLang != "auto") {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLang)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLang)
       } else {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
       }
-      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     }
+
     try {
-      startActivityForResult(intent, REQ_SPEECH)
+      recognizer.startListening(intent)
     } catch (_: Throwable) {
-      isListening = false
-      updateStatus("Unavailable", Color.rgb(220, 38, 38))
-      turns.add(Turn("assistant", "Android speech recognition service is unavailable on this device.", "Voice Unavailable"))
+      stopInlineRecognizer()
+      updateStatus("Ready", Color.rgb(79, 70, 229))
+      turns.add(Turn("assistant", "Could not start inline mic. Type your command below instead.", "Mic Notice"))
       renderTranscript()
-      LadduNativeStore.saveWidgetVoiceState(this, "idle", "Speech recognition unavailable")
-      WidgetRenderer.refreshAll(this)
     }
   }
 
@@ -415,26 +580,6 @@ class LadduVoiceActivity : Activity(), TextToSpeech.OnInitListener {
         renderTranscript()
       }
     }
-  }
-
-  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-    super.onActivityResult(requestCode, resultCode, data)
-    if (requestCode != REQ_SPEECH) return
-    isListening = false
-    if (resultCode != RESULT_OK || data == null) {
-      updateStatus("Ready", Color.rgb(79, 70, 229))
-      LadduNativeStore.saveWidgetVoiceState(this, "idle", turns.lastOrNull { it.role == "assistant" }?.text?.take(120) ?: "Tap to speak")
-      WidgetRenderer.refreshAll(this)
-      return
-    }
-    val heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
-    if (heard.isBlank()) {
-      updateStatus("Ready", Color.rgb(79, 70, 229))
-      return
-    }
-    turns.add(Turn("user", heard))
-    renderTranscript()
-    processWithAi(heard)
   }
 
   private fun processWithAi(promptText: String) {
@@ -579,7 +724,7 @@ Rules:
         val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
         recentTurns.forEach { msgs.put(JSONObject().put("role", it.role).put("content", it.text)) }
         val body = JSONObject()
-          .put("model", model.ifBlank { "gpt-4o-mini" })
+          .put("model", model.ifBlank { "gpt-4.1-mini" })
           .put("response_format", JSONObject().put("type", "json_object"))
           .put("messages", msgs)
         val res = postJson(
@@ -593,7 +738,7 @@ Rules:
         val msgs = JSONArray()
         recentTurns.forEach { msgs.put(JSONObject().put("role", if (it.role == "user") "user" else "assistant").put("content", it.text)) }
         val body = JSONObject()
-          .put("model", model.ifBlank { "claude-3-5-haiku-latest" })
+          .put("model", model.ifBlank { "claude-sonnet-4-5-20250929" })
           .put("max_tokens", 512)
           .put("system", systemPrompt)
           .put("messages", msgs)
@@ -605,7 +750,6 @@ Rules:
         JSONObject(res).getJSONArray("content").getJSONObject(0).getString("text")
       }
       else -> {
-        val m = URLEncoder.encode(model.ifBlank { "gemini-2.5-flash" }, "UTF-8")
         val k = URLEncoder.encode(cfg.apiKey, "UTF-8")
         val contents = JSONArray()
         recentTurns.forEach {
@@ -619,15 +763,35 @@ Rules:
           .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
           .put("contents", contents)
           .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-        val res = postJson(
-          "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$k",
-          emptyMap(),
-          body.toString()
-        )
-        JSONObject(res)
-          .getJSONArray("candidates").getJSONObject(0)
-          .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
-          .getString("text")
+
+        val candidates = listOf(
+          model.ifBlank { "gemini-2.5-flash" },
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
+          "gemini-2.0-flash"
+        ).distinct()
+
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+          try {
+            val m = URLEncoder.encode(candidate, "UTF-8")
+            val res = postJson(
+              "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$k",
+              emptyMap(),
+              body.toString()
+            )
+            return JSONObject(res)
+              .getJSONArray("candidates").getJSONObject(0)
+              .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+              .getString("text")
+          } catch (e: Throwable) {
+            lastError = e
+            val msg = e.message?.lowercase().orEmpty()
+            val isKeyError = msg.contains("api key") || msg.contains("permission") || msg.contains("unauthorized")
+            if (isKeyError) throw e
+          }
+        }
+        throw lastError ?: IllegalStateException("Could not reach Gemini.")
       }
     }
   }

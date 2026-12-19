@@ -19,7 +19,7 @@ export const defaultSettings: Settings = {
   blockScreenshots: true,
   autoBackup: true,
   aiProvider: 'gemini',
-  aiModels: { gemini: 'gemini-2.5-flash', openai: 'gpt-4.1-mini', anthropic: 'claude-sonnet-5-5' },
+  aiModels: { gemini: 'gemini-2.5-flash', openai: 'gpt-4.1-mini', anthropic: 'claude-sonnet-4-5-20250929' },
   aiShareContext: true,
 };
 
@@ -99,18 +99,23 @@ export const useApp = create<AppState>((set, get) => {
           catch { await AsyncStorage.setItem(VAULT_KEY + '.unreadable', blob); }
         }
         if (plain?.profile && (await secure.get(KEYS.pin))) {
+          const loadedTasks = plain.tasks ?? [];
+          const loadedMoney = plain.money ?? [];
           set({
             profile: { ...plain.profile, authProvider: 'telegram' },
-            tasks: plain.tasks ?? [],
-            money: plain.money ?? [],
+            tasks: loadedTasks,
+            money: loadedMoney,
             settings: { ...defaultSettings, ...plain.settings, aiModels: { ...defaultSettings.aiModels, ...plain.settings?.aiModels } },
             vault,
             phase: 'locked',
           });
-          rescheduleAll(get().tasks).then((ids) => set({ tasks: get().tasks.map((t) => ({ ...t, notifId: ids[t.id] })) })).catch(() => {});
-          void useCloudStorage.getState().hydrate();
+          syncHomeWidgets(loadedTasks, loadedMoney, true, useCloudStorage.getState().files);
+          setTimeout(() => {
+            rescheduleAll(get().tasks).then((ids) => set({ tasks: get().tasks.map((t) => ({ ...t, notifId: ids[t.id] })) })).catch(() => {});
+            void useCloudStorage.getState().hydrate();
+          }, 150);
         } else {
-          void useCloudStorage.getState().hydrate();
+          setTimeout(() => { void useCloudStorage.getState().hydrate(); }, 100);
           set({ phase: 'onboarding' });
         }
       } catch {

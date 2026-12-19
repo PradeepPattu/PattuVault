@@ -34,7 +34,7 @@ const A = accents.storage;
 const SECTIONS: { key: StorageSectionKey; label: string; icon: keyof typeof Ionicons.glyphMap; color: string }[] = [
   { key: 'photos', label: 'Photos', icon: 'images-outline', color: '#1C1C1E' },
   { key: 'videos', label: 'Videos', icon: 'videocam-outline', color: '#0A84FF' },
-  { key: 'documents', label: 'Documents', icon: 'document-text-outline', color: '#3B4FF5' },
+  { key: 'documents', label: 'Folders / Files', icon: 'folder-open-outline', color: '#3B4FF5' },
 ];
 
 const fileTypeLabel = (mime: string): string => {
@@ -554,11 +554,11 @@ export function Storage() {
           </View>
         )}
 
-        {/* Strictly 3 Main Categories: Photos, Videos, Documents */}
+        {/* 4 Main Sections: Photos, Videos, Documents, Add File */}
         <View
           style={{
             flexDirection: 'row',
-            gap: 6,
+            gap: 4,
             marginTop: 10,
             padding: 4,
             borderRadius: 18,
@@ -576,14 +576,21 @@ export function Storage() {
                   flexDirection: 'row',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 6,
+                  gap: 4,
                   height: 36,
+                  paddingHorizontal: 5,
                   borderRadius: 14,
                   backgroundColor: active ? sec.color : 'transparent',
                 }}
               >
-                <Ionicons name={sec.icon} size={16} color={active ? '#fff' : colors.ink2} />
-                <T v="small" c={active ? '#fff' : colors.ink2} style={{ fontWeight: '700', fontSize: 13.5 }}>
+                <Ionicons name={sec.icon} size={14} color={active ? '#fff' : colors.ink2} />
+                <T
+                  v="small"
+                  c={active ? '#fff' : colors.ink2}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  style={{ fontWeight: '700', fontSize: 12 }}
+                >
                   {sec.label}
                 </T>
               </Pressable>

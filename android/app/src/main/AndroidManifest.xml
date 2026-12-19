@@ -77,10 +77,16 @@
       android:name=".laddu.LadduVoiceActivity"
       android:exported="false"
       android:excludeFromRecents="true"
+      android:taskAffinity="com.pattu.pattuvault.voice"
       android:launchMode="singleTop"
+      android:windowSoftInputMode="adjustResize"
       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     <service
       android:name=".CloudTransferService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
+    <service
+      android:name=".ApkUpdateService"
       android:exported="false"
       android:foregroundServiceType="dataSync" />
     <service

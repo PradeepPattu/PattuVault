@@ -242,7 +242,7 @@ export default function App() {
 
   useEffect(() => {
     useApp.getState().init();
-    const timer = setTimeout(() => setSplashDone(true), 3000);
+    const timer = setTimeout(() => setSplashDone(true), 450);
     return () => clearTimeout(timer);
   }, []);
 

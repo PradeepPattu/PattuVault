@@ -22,7 +22,9 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Size
 import android.webkit.MimeTypeMap
@@ -55,6 +57,7 @@ import java.util.zip.ZipOutputStream
 class PattuVaultNativeModule(private val context: ReactApplicationContext) :
   ReactContextBaseJavaModule(context), ActivityEventListener, PermissionListener {
   private var voicePromise: Promise? = null
+  private var inlineRecognizer: SpeechRecognizer? = null
   private var folderTreePromise: Promise? = null
   private var permPromise: Promise? = null
   private var tts: TextToSpeech? = null
@@ -153,7 +156,6 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
 
   @ReactMethod
   fun startVoiceRecognitionWithLang(languageTag: String, promise: Promise) {
-    // Use the Java getter explicitly; avoid Kotlin synthetic-property resolution differences.
     val activity: Activity? = context.getCurrentActivity()
     if (activity == null) {
       promise.reject("NO_ACTIVITY", "PattuVault is not active.")
@@ -163,27 +165,66 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
       promise.reject("VOICE_BUSY", "Voice recognition is already running.")
       return
     }
-
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Laddu (Tamil / English)")
-      if (languageTag.isNotBlank()) {
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-      }
-      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+    if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+      promise.reject("VOICE_UNAVAILABLE", "No speech recognition service is available.")
+      return
     }
 
-    try {
-      voicePromise = promise
-      activity.startActivityForResult(intent, REQUEST_VOICE)
-    } catch (e: ActivityNotFoundException) {
-      voicePromise = null
-      promise.reject("VOICE_UNAVAILABLE", "No speech recognition service is available.")
-    } catch (e: Exception) {
-      voicePromise = null
-      promise.reject("VOICE_ERROR", e.message, e)
+    voicePromise = promise
+    activity.runOnUiThread {
+      try {
+        try {
+          inlineRecognizer?.cancel()
+          inlineRecognizer?.destroy()
+        } catch (_: Throwable) { }
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(activity)
+        inlineRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+          private fun finishWith(block: (Promise) -> Unit) {
+            val p = voicePromise
+            voicePromise = null
+            try { recognizer.destroy() } catch (_: Throwable) { }
+            if (inlineRecognizer === recognizer) inlineRecognizer = null
+            if (p != null) block(p)
+          }
+          override fun onReadyForSpeech(params: Bundle?) {}
+          override fun onBeginningOfSpeech() {}
+          override fun onRmsChanged(rmsdB: Float) {}
+          override fun onBufferReceived(buffer: ByteArray?) {}
+          override fun onEndOfSpeech() {}
+          override fun onPartialResults(partialResults: Bundle?) {}
+          override fun onEvent(eventType: Int, params: Bundle?) {}
+          override fun onResults(results: Bundle?) {
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+            finishWith { p -> p.resolve(text) }
+          }
+          override fun onError(error: Int) {
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+              finishWith { p -> p.resolve("") }
+            } else {
+              finishWith { p -> p.reject("VOICE_ERROR", "Voice recognition error ($error).") }
+            }
+          }
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+          putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+          putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+          putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+          if (languageTag.isNotBlank()) {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+          } else {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+          }
+        }
+        recognizer.startListening(intent)
+      } catch (e: Throwable) {
+        val p = voicePromise
+        voicePromise = null
+        inlineRecognizer = null
+        p?.reject("VOICE_ERROR", e.message ?: "Could not start voice recognition.", e)
+      }
     }
   }
 
@@ -264,6 +305,169 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
       }
     }
     return results
+  }
+
+  @ReactMethod
+  fun getFileInfo(uriString: String, promise: Promise) {
+    ioPool.execute {
+      try {
+        val (size, name) = resolveUriSizeAndName(uriString)
+        promise.resolve(Arguments.createMap().apply {
+          putDouble("size", size.toDouble())
+          putString("name", name)
+        })
+      } catch (e: Throwable) {
+        promise.reject("FILE_INFO_FAILED", e.message ?: "Could not inspect file.", e)
+      }
+    }
+  }
+
+  private fun resolveUriSizeAndName(uriString: String): Pair<Long, String> {
+    if (!uriString.startsWith("content://")) {
+      val path = uriString.removePrefix("file://")
+      val f = File(path)
+      return (if (f.exists()) f.length() else 0L) to f.name.ifBlank { "file" }
+    }
+    val uri = Uri.parse(uriString)
+    val resolver = context.contentResolver
+    var size = 0L
+    var name = "file"
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+      if (c.moveToFirst()) {
+        name = c.getString(0)?.takeIf { it.isNotBlank() } ?: name
+        if (!c.isNull(1)) size = c.getLong(1)
+      }
+    }
+    if (size <= 0L) {
+      try {
+        resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+          if (afd.length > 0L) size = afd.length
+        }
+      } catch (_: Throwable) { }
+    }
+    return size to name
+  }
+
+  @ReactMethod
+  fun stageFileChunk(uriString: String, offsetBytes: Double, lengthBytes: Double, destName: String, promise: Promise) {
+    ioPool.execute {
+      try {
+        val offset = offsetBytes.toLong().coerceAtLeast(0L)
+        val length = lengthBytes.toLong().coerceAtLeast(1L)
+        val stagingDir = File(context.filesDir, "pattuvault/upload-staging").apply { mkdirs() }
+        val target = File(stagingDir, "${UUID.randomUUID()}-${safeName(destName)}")
+        val buffer = ByteArray(262144)
+        var copied = 0L
+
+        val writeChunk = { fis: FileInputStream ->
+          try {
+            fis.channel.position(offset)
+          } catch (_: Throwable) {
+            var remainingSkip = offset
+            while (remainingSkip > 0L) {
+              val skipped = fis.skip(remainingSkip)
+              if (skipped <= 0L) {
+                if (fis.read() == -1) break
+                remainingSkip -= 1L
+              } else {
+                remainingSkip -= skipped
+              }
+            }
+          }
+          BufferedOutputStream(FileOutputStream(target), 262144).use { out ->
+            while (copied < length) {
+              val toRead = minOf(buffer.size.toLong(), length - copied).toInt()
+              val read = fis.read(buffer, 0, toRead)
+              if (read <= 0) break
+              out.write(buffer, 0, read)
+              copied += read
+            }
+            out.flush()
+          }
+        }
+
+        if (!uriString.startsWith("content://")) {
+          FileInputStream(File(uriString.removePrefix("file://"))).use(writeChunk)
+        } else {
+          val uri = Uri.parse(uriString)
+          val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+          if (pfd != null) {
+            pfd.use { fd -> FileInputStream(fd.fileDescriptor).use(writeChunk) }
+          } else {
+            val input = context.contentResolver.openInputStream(uri)
+              ?: throw IllegalStateException("Cannot open selected file for chunking.")
+            input.use { stream ->
+              var remainingSkip = offset
+              while (remainingSkip > 0L) {
+                val skipped = stream.skip(remainingSkip)
+                if (skipped <= 0L) {
+                  val r = stream.read(buffer, 0, minOf(buffer.size.toLong(), remainingSkip).toInt())
+                  if (r <= 0) break
+                  remainingSkip -= r.toLong()
+                } else {
+                  remainingSkip -= skipped
+                }
+              }
+              BufferedOutputStream(FileOutputStream(target), 262144).use { out ->
+                while (copied < length) {
+                  val toRead = minOf(buffer.size.toLong(), length - copied).toInt()
+                  val read = stream.read(buffer, 0, toRead)
+                  if (read <= 0) break
+                  out.write(buffer, 0, read)
+                  copied += read
+                }
+                out.flush()
+              }
+            }
+          }
+        }
+
+        promise.resolve(Arguments.createMap().apply {
+          putString("path", target.absolutePath)
+          putDouble("size", copied.toDouble())
+        })
+      } catch (e: Throwable) {
+        promise.reject("STAGE_CHUNK_FAILED", e.message ?: "Failed to prepare file chunk.", e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun mergeFileChunks(chunkPathsJson: String, destName: String, promise: Promise) {
+    ioPool.execute {
+      try {
+        val arr = JSONArray(chunkPathsJson)
+        val outDir = File(context.filesDir, "pattuvault/telegram-files").apply { mkdirs() }
+        val target = File(outDir, safeName(destName))
+        if (target.exists()) target.delete()
+        val buffer = ByteArray(262144)
+        var total = 0L
+
+        BufferedOutputStream(FileOutputStream(target), 262144).use { out ->
+          for (i in 0 until arr.length()) {
+            val partPath = arr.getString(i).removePrefix("file://")
+            val partFile = File(partPath)
+            if (!partFile.exists()) throw IllegalStateException("Missing downloaded file part ${i + 1}.")
+            FileInputStream(partFile).use { input ->
+              while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                total += read
+              }
+            }
+          }
+          out.flush()
+        }
+
+        promise.resolve(Arguments.createMap().apply {
+          putString("path", target.absolutePath)
+          putDouble("size", total.toDouble())
+        })
+      } catch (e: Throwable) {
+        promise.reject("MERGE_CHUNKS_FAILED", e.message ?: "Failed to merge downloaded parts.", e)
+      }
+    }
   }
 
   @ReactMethod
@@ -614,98 +818,82 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun getAppVersion(promise: Promise) {
+    try {
+      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+      }
+      val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        info.longVersionCode.toDouble()
+      } else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toDouble()
+      }
+      promise.resolve(Arguments.createMap().apply {
+        putString("versionName", info.versionName ?: "0.0.0")
+        putDouble("versionCode", code)
+      })
+    } catch (e: Throwable) {
+      promise.reject("APP_VERSION_FAILED", e.message ?: "Could not read app version.", e)
+    }
+  }
+
+  @ReactMethod
+  fun canRequestPackageInstalls(promise: Promise) {
+    try {
+      val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.packageManager.canRequestPackageInstalls()
+      } else {
+        true
+      }
+      promise.resolve(allowed)
+    } catch (e: Throwable) {
+      promise.reject("INSTALL_PERMISSION_CHECK_FAILED", e.message ?: "Could not check install permission.", e)
+    }
+  }
+
+  @ReactMethod
   fun downloadAndValidateApk(apkUrl: String, promise: Promise) {
-    ioPool.execute {
-      var conn: HttpURLConnection? = null
-      try {
-        val updatesDir = File(context.filesDir, "pattuvault/updates").apply { mkdirs() }
-        val apkFile = File(updatesDir, "PattuVault-update.apk")
-        if (apkFile.exists()) apkFile.delete()
+    val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+    try {
+      ApkUpdateService.startDownload(
+        context,
+        apkUrl,
+        object : ApkUpdateService.Listener {
+          override fun onProgress(downloadedBytes: Long, totalBytes: Long, progress: Double) {
+            emit("pvUpdateProgress", Arguments.createMap().apply {
+              putDouble("downloadedBytes", downloadedBytes.toDouble())
+              putDouble("totalBytes", totalBytes.toDouble())
+              putDouble("progress", progress)
+            })
+          }
 
-        var currentUrl = apkUrl
-        var redirects = 0
-        while (redirects < 5) {
-          val url = URL(currentUrl)
-          if (url.protocol != "https") {
-            throw SecurityException("Only HTTPS release downloads are allowed.")
-          }
-          conn = (url.openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
-          }
-          val code = conn.responseCode
-          if (code in 300..399) {
-            val next = conn.getHeaderField("Location") ?: break
-            conn.disconnect()
-            currentUrl = next
-            redirects += 1
-            continue
-          }
-          if (code !in 200..299) {
-            throw IllegalStateException("Release download failed with HTTP $code.")
-          }
-          break
-        }
-
-        val activeConn = conn ?: throw IllegalStateException("Connection failed.")
-        val total = activeConn.contentLengthLong.coerceAtLeast(0L)
-        val buffer = ByteArray(65536)
-        var downloaded = 0L
-        var lastEmit = 0L
-
-        BufferedInputStream(activeConn.inputStream, 65536).use { input ->
-          BufferedOutputStream(FileOutputStream(apkFile), 65536).use { out ->
-            while (true) {
-              val read = input.read(buffer)
-              if (read <= 0) break
-              out.write(buffer, 0, read)
-              downloaded += read
-              val now = System.currentTimeMillis()
-              if (now - lastEmit >= 120 || (total > 0 && downloaded >= total)) {
-                lastEmit = now
-                emit("pvUpdateProgress", Arguments.createMap().apply {
-                  putDouble("downloadedBytes", downloaded.toDouble())
-                  putDouble("totalBytes", total.toDouble())
-                  putDouble("progress", if (total > 0) (downloaded.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0)
-                })
-              }
+          override fun onCompleted(apkFile: File) {
+            if (!settled.compareAndSet(false, true)) return
+            val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              context.packageManager.canRequestPackageInstalls()
+            } else {
+              true
             }
-            out.flush()
+            promise.resolve(Arguments.createMap().apply {
+              putString("apkPath", apkFile.absolutePath)
+              putDouble("size", apkFile.length().toDouble())
+              putBoolean("canRequestPackageInstalls", canInstall)
+            })
+          }
+
+          override fun onFailed(message: String, error: Throwable?) {
+            if (!settled.compareAndSet(false, true)) return
+            promise.reject("UPDATE_DOWNLOAD_FAILED", message, error)
           }
         }
-
-        // Basic APK validation: verify ZIP magic header and AndroidManifest.xml entry
-        val header = ByteArray(4)
-        FileInputStream(apkFile).use { fis ->
-          if (fis.read(header) < 4 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
-            apkFile.delete()
-            throw IllegalStateException("Downloaded file is not a valid APK package.")
-          }
-        }
-        ZipFile(apkFile).use { zip ->
-          if (zip.getEntry("AndroidManifest.xml") == null) {
-            apkFile.delete()
-            throw IllegalStateException("Downloaded APK is missing AndroidManifest.xml.")
-          }
-        }
-
-        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          context.packageManager.canRequestPackageInstalls()
-        } else {
-          true
-        }
-
-        promise.resolve(Arguments.createMap().apply {
-          putString("apkPath", apkFile.absolutePath)
-          putDouble("size", apkFile.length().toDouble())
-          putBoolean("canRequestPackageInstalls", canInstall)
-        })
-      } catch (e: Throwable) {
-        promise.reject("UPDATE_DOWNLOAD_FAILED", e.message ?: "Failed to download APK update.", e)
-      } finally {
-        try { conn?.disconnect() } catch (_: Throwable) { }
+      )
+    } catch (e: Throwable) {
+      if (settled.compareAndSet(false, true)) {
+        promise.reject("UPDATE_DOWNLOAD_FAILED", e.message ?: "Failed to start background APK update.", e)
       }
     }
   }
@@ -719,12 +907,18 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
         return
       }
 
+      val activity = context.currentActivity
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
         val permIntent = Intent(
           Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
           Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(permIntent)
+        )
+        if (activity != null) {
+          activity.startActivity(permIntent)
+        } else {
+          permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          context.startActivity(permIntent)
+        }
         promise.resolve("permission_required")
         return
       }
@@ -732,9 +926,16 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
       val uri = FileProvider.getUriForFile(context, "${context.packageName}.pvfileprovider", file)
       val installIntent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (activity == null) {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
       }
-      context.startActivity(installIntent)
+      if (activity != null) {
+        activity.startActivity(installIntent)
+      } else {
+        context.startActivity(installIntent)
+      }
       promise.resolve("installer_launched")
     } catch (e: Throwable) {
       promise.reject("INSTALL_HANDOFF_FAILED", e.message ?: "Could not open Android package installer.", e)
@@ -822,7 +1023,7 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
     return "denied" to true
   }
 
-  private fun hasAccessibleMediaRows(contentUri: Uri): Boolean {
+  private fun mediaRowCount(contentUri: Uri): Int {
     return try {
       context.contentResolver.query(
         contentUri,
@@ -830,59 +1031,86 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
         null,
         null,
         null
-      )?.use { it.count > 0 } ?: false
+      )?.use { it.count } ?: -1
     } catch (_: Throwable) {
-      false
+      -1
     }
   }
 
+  private fun hasAccessibleMediaRows(contentUri: Uri): Boolean = mediaRowCount(contentUri) > 0
+
   private fun mediaStatusMap(): com.facebook.react.bridge.WritableMap {
     val activity = context.getCurrentActivity()
+    val checkCtx: Context = activity ?: context
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val imgGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-      val vidGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+      val imgGranted = ContextCompat.checkSelfPermission(checkCtx, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+      val vidGranted = ContextCompat.checkSelfPermission(checkCtx, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
       val partialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(checkCtx, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
 
       val photosPermAsked = permPrefs().getBoolean("asked_photos", false)
       val videosPermAsked = permPrefs().getBoolean("asked_videos", false)
-      val photosHasPartialRows = if (!imgGranted && partialGranted) hasAccessibleMediaRows(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) else imgGranted
-      val videosHasPartialRows = if (!vidGranted && partialGranted) hasAccessibleMediaRows(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) else vidGranted
+      val rawImgCount = if (imgGranted || partialGranted) mediaRowCount(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) else 0
+      val rawVidCount = if (vidGranted || partialGranted) mediaRowCount(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) else 0
+      val photosHasPartialRows = if (imgGranted) true else (partialGranted && rawImgCount > 0)
+      val videosHasPartialRows = if (vidGranted) true else (partialGranted && rawVidCount > 0)
+
+      val imgRationale = activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_IMAGES) } ?: true
+      val vidRationale = activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_VIDEO) } ?: true
 
       val photosState = when {
         imgGranted -> "granted"
         partialGranted -> "partial"
-        photosPermAsked && !(activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_IMAGES) } ?: true) -> "permanently_denied"
+        photosPermAsked && !imgRationale -> "permanently_denied"
         else -> "denied"
       }
       val videosState = when {
         vidGranted -> "granted"
         partialGranted -> "partial"
-        videosPermAsked && !(activity?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_MEDIA_VIDEO) } ?: true) -> "permanently_denied"
+        videosPermAsked && !vidRationale -> "permanently_denied"
         else -> "denied"
       }
+      val unifiedState = when {
+        imgGranted && vidGranted -> "granted"
+        partialGranted -> "partial"
+        photosPermAsked && videosPermAsked && !imgRationale && !vidRationale && !imgGranted && !vidGranted -> "permanently_denied"
+        else -> "denied"
+      }
+      val unifiedCanAsk = unifiedState != "permanently_denied" || partialGranted || !imgGranted || !vidGranted
+      val diag = "SDK ${Build.VERSION.SDK_INT} · IMG=${if (imgGranted) "OK" else "NO"} · VID=${if (vidGranted) "OK" else "NO"} · PARTIAL=${if (partialGranted) "OK" else "NO"} · Rows(P:$rawImgCount,V:$rawVidCount)"
       return Arguments.createMap().apply {
         putString("photos", photosState)
         putString("videos", videosState)
-        putBoolean("photosGranted", photosState == "granted" || photosState == "partial")
-        putBoolean("videosGranted", videosState == "granted" || videosState == "partial")
-        putBoolean("photosHasItems", photosHasPartialRows)
-        putBoolean("videosHasItems", videosHasPartialRows)
-        putBoolean("photosCanAskAgain", photosState != "permanently_denied" || partialGranted)
-        putBoolean("videosCanAskAgain", videosState != "permanently_denied" || partialGranted)
+        putString("media", unifiedState)
+        putBoolean("photosGranted", photosState == "granted" || photosState == "partial" || rawImgCount > 0)
+        putBoolean("videosGranted", videosState == "granted" || videosState == "partial" || rawVidCount > 0)
+        putBoolean("mediaGranted", unifiedState == "granted" || unifiedState == "partial")
+        putBoolean("photosHasItems", photosHasPartialRows || rawImgCount > 0)
+        putBoolean("videosHasItems", videosHasPartialRows || rawVidCount > 0)
+        putBoolean("photosCanAskAgain", photosState != "permanently_denied" || partialGranted || !photosPermAsked)
+        putBoolean("videosCanAskAgain", videosState != "permanently_denied" || partialGranted || !videosPermAsked)
+        putBoolean("mediaCanAskAgain", unifiedCanAsk)
+        putString("diagnostic", diag)
       }
     } else {
       val (legacyState, canAsk) = evalSinglePerm(Manifest.permission.READ_EXTERNAL_STORAGE, "asked_legacy_media")
       val granted = legacyState == "granted"
+      val rawImgCount = if (granted) mediaRowCount(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) else 0
+      val rawVidCount = if (granted) mediaRowCount(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) else 0
+      val diag = "SDK ${Build.VERSION.SDK_INT} · STORAGE=$legacyState · Rows(P:$rawImgCount,V:$rawVidCount)"
       return Arguments.createMap().apply {
         putString("photos", legacyState)
         putString("videos", legacyState)
+        putString("media", legacyState)
         putBoolean("photosGranted", granted)
         putBoolean("videosGranted", granted)
-        putBoolean("photosHasItems", granted && hasAccessibleMediaRows(MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
-        putBoolean("videosHasItems", granted && hasAccessibleMediaRows(MediaStore.Video.Media.EXTERNAL_CONTENT_URI))
+        putBoolean("mediaGranted", granted)
+        putBoolean("photosHasItems", granted && rawImgCount > 0)
+        putBoolean("videosHasItems", granted && rawVidCount > 0)
         putBoolean("photosCanAskAgain", canAsk)
         putBoolean("videosCanAskAgain", canAsk)
+        putBoolean("mediaCanAskAgain", canAsk)
+        putString("diagnostic", diag)
       }
     }
   }
@@ -909,20 +1137,16 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
       permPromise = null
       try { stale.resolve(mediaStatusMap()) } catch (_: Throwable) { }
     }
+    // Always request Photos and Videos together to match Android's combined "Photos and videos" permission group
     val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val list = mutableListOf<String>()
-      if (kind == "photos" || kind == "both") {
-        list.add(Manifest.permission.READ_MEDIA_IMAGES)
-        permPrefs().edit().putBoolean("asked_photos", true).apply()
-      }
-      if (kind == "videos" || kind == "both") {
-        list.add(Manifest.permission.READ_MEDIA_VIDEO)
-        permPrefs().edit().putBoolean("asked_videos", true).apply()
-      }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-      }
-      list.toTypedArray()
+      permPrefs().edit()
+        .putBoolean("asked_photos", true)
+        .putBoolean("asked_videos", true)
+        .apply()
+      arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO
+      )
     } else {
       permPrefs().edit().putBoolean("asked_legacy_media", true).apply()
       arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -1068,19 +1292,8 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
       try {
         val status = mediaStatusMap()
         val permState = if (kind == "video") status.getString("videos") ?: "denied" else status.getString("photos") ?: "denied"
-        val allowed = permState == "granted" || permState == "partial"
-        if (!allowed) {
-          promise.resolve(Arguments.createMap().apply {
-            putString("permissionState", permState)
-            putArray("items", Arguments.createArray())
-            putBoolean("hasMore", false)
-            putInt("totalCount", 0)
-          })
-          return@execute
-        }
-
         val isVideo = kind == "video"
-        val contentUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val primaryUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val cols = mutableListOf(
           MediaStore.MediaColumns._ID,
           MediaStore.MediaColumns.DISPLAY_NAME,
@@ -1097,7 +1310,7 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
         if (isVideo) cols.add(MediaStore.Video.VideoColumns.DURATION)
 
         val isOtherBucket = bucketId == "device_other"
-        val selection = when {
+        var selection = when {
           isOtherBucket -> "${MediaStore.MediaColumns.BUCKET_ID} IS NULL OR ${MediaStore.MediaColumns.BUCKET_ID} = ''"
           !bucketId.isNullOrBlank() -> "${MediaStore.MediaColumns.BUCKET_ID} = ?"
           else -> null
@@ -1115,7 +1328,16 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
         var fetched = 0
         var hasMore = false
 
-        val cursor = queryMediaCursor(contentUri, cols.toTypedArray(), selection, selectionArgs)
+        var activeContentUri = primaryUri
+        var cursor = queryMediaCursor(activeContentUri, cols.toTypedArray(), selection, selectionArgs)
+        // Fallback: if MediaStore.Images.Media returned 0 at root, check MediaStore.Files images
+        if (!isVideo && (permState == "granted" || permState == "partial") && selection == null && (cursor == null || cursor.count == 0)) {
+          cursor?.close()
+          activeContentUri = MediaStore.Files.getContentUri("external")
+          val imgSelection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}"
+          cursor = queryMediaCursor(activeContentUri, cols.toTypedArray(), imgSelection, null)
+        }
+        val itemBaseUri = activeContentUri
         cursor?.use { c ->
           totalCount = c.count
           val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
@@ -1139,7 +1361,7 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
                 continue
               }
               val id = c.getLong(idIdx)
-              val itemUri = ContentUris.withAppendedId(contentUri, id).toString()
+              val itemUri = ContentUris.withAppendedId(itemBaseUri, id).toString()
               val displayName = (if (nameIdx >= 0) c.getString(nameIdx) else null)?.takeIf { it.isNotBlank() }
                 ?: (if (isVideo) "video_$id.mp4" else "photo_$id.jpg")
               val mime = (if (mimeIdx >= 0) c.getString(mimeIdx) else null)?.takeIf { it.isNotBlank() }
@@ -1313,29 +1535,14 @@ class PattuVaultNativeModule(private val context: ReactApplicationContext) :
   }
 
   private fun isDocumentCandidate(name: String, mime: String): Boolean {
+    if (name.startsWith(".") || name.startsWith("~")) return false
     val m = mime.lowercase()
-    if (m.startsWith("image/") || m.startsWith("video/") || m.startsWith("audio/")) return false
-    if (m == "application/pdf" ||
-      m.startsWith("text/") ||
-      m.contains("word") ||
-      m.contains("document") ||
-      m.contains("sheet") ||
-      m.contains("excel") ||
-      m.contains("presentation") ||
-      m.contains("powerpoint") ||
-      m.contains("zip") ||
-      m.contains("rar") ||
-      m.contains("7z") ||
-      m.contains("json") ||
-      m.contains("csv") ||
-      m.contains("rtf") ||
-      m.contains("epub")
-    ) return true
+    if (m.startsWith("image/") || m.startsWith("video/")) return false
     val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in setOf(
-      "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv",
-      "json", "xml", "md", "rtf", "odt", "ods", "odp", "zip", "rar", "7z", "epub"
-    )
+    if (ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "svg", "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v")) {
+      return false
+    }
+    return true
   }
 
   @ReactMethod

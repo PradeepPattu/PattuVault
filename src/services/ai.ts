@@ -8,11 +8,13 @@ export type AiAction =
 export interface ChatTurn { role: 'user' | 'assistant'; text: string }
 export interface LadduResult { reply: string; actions: AiAction[]; clarificationNeeded?: boolean }
 
-export const PROVIDERS: { id: AiProvider; name: string; defaultModel: string; keyHint: string; keyUrl: string }[] = [
-  { id: 'gemini', name: 'Gemini', defaultModel: 'gemini-2.5-flash', keyHint: 'AIza…', keyUrl: 'aistudio.google.com/apikey' },
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4.1-mini', keyHint: 'sk-…', keyUrl: 'platform.openai.com/api-keys' },
-  { id: 'anthropic', name: 'Claude', defaultModel: 'claude-sonnet-4-5-20250929', keyHint: 'sk-ant-…', keyUrl: 'console.anthropic.com/settings/keys' },
+export const PROVIDERS: { id: AiProvider; name: string; defaultModel: string; models: string[]; keyHint: string; keyUrl: string }[] = [
+  { id: 'gemini', name: 'Gemini', defaultModel: 'gemini-2.5-flash', models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'], keyHint: 'AIza…', keyUrl: 'aistudio.google.com/apikey' },
+  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4.1-mini', models: ['gpt-4.1-mini', 'gpt-4o-mini'], keyHint: 'sk-…', keyUrl: 'platform.openai.com/api-keys' },
+  { id: 'anthropic', name: 'Claude', defaultModel: 'claude-sonnet-4-5-20250929', models: ['claude-sonnet-4-5-20250929', 'claude-3-5-haiku-latest'], keyHint: 'sk-ant-…', keyUrl: 'console.anthropic.com/settings/keys' },
 ];
+
+const GEMINI_FALLBACKS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
 const pad = (n: number) => String(n).padStart(2, '0');
 export function localIso(d: Date) {
@@ -68,9 +70,20 @@ async function post(url: string, headers: Record<string, string>, body: unknown)
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctl.signal });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403 || res.status === 400 && /key/i.test(JSON.stringify(data))) throw new Error('The AI provider rejected your API key. Check it in Profile → Laddu AI.');
-      if (res.status === 429) throw new Error('AI quota or rate limit reached. Try again in a minute.');
-      throw new Error(data?.error?.message || `AI provider error (${res.status}).`);
+      const apiMsg = String(data?.error?.message || '');
+      if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[_ ]?key/i.test(apiMsg))) {
+        throw Object.assign(new Error('The AI provider rejected your API key. Check it in Profile → Laddu AI.'), { status: res.status, fatal: true });
+      }
+      if (res.status === 429) {
+        throw Object.assign(new Error('AI quota or rate limit reached. Try again in a minute.'), { status: res.status, retryable: true });
+      }
+      if (res.status === 503 || res.status === 502 || /high demand|overloaded|unavailable/i.test(apiMsg)) {
+        throw Object.assign(new Error(apiMsg || 'AI model is temporarily busy.'), { status: res.status, retryable: true });
+      }
+      if (res.status === 404 || /not found|not supported/i.test(apiMsg)) {
+        throw Object.assign(new Error(apiMsg || `Model unavailable (${res.status}).`), { status: res.status, retryable: true });
+      }
+      throw new Error(apiMsg || `AI provider error (${res.status}).`);
     }
     return data;
   } catch (e: any) {
@@ -89,12 +102,24 @@ export async function askLaddu(a: { provider: AiProvider; model: string; apiKey:
   const system = systemPrompt(a.name, a.tasks, a.money, a.shareContext);
   const turns = a.history.slice(-12);
   if (a.provider === 'gemini') {
-    const d = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`, { 'x-goog-api-key': cleanKey }, {
-      systemInstruction: { parts: [{ text: system }] },
-      contents: turns.map((t) => ({ role: t.role === 'user' ? 'user' : 'model', parts: [{ text: t.text }] })),
-      generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
-    });
-    return parse((d.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join(''));
+    const candidates = Array.from(new Set([cleanModel, ...GEMINI_FALLBACKS]));
+    let lastErr: unknown;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const m = candidates[i];
+      try {
+        const d = await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, { 'x-goog-api-key': cleanKey }, {
+          systemInstruction: { parts: [{ text: system }] },
+          contents: turns.map((t) => ({ role: t.role === 'user' ? 'user' : 'model', parts: [{ text: t.text }] })),
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
+        });
+        return parse((d.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join(''));
+      } catch (err: any) {
+        lastErr = err;
+        if (err?.fatal || !err?.retryable) throw err;
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Could not reach Gemini right now.');
   }
   if (a.provider === 'openai') {
     const d = await post('https://api.openai.com/v1/chat/completions', { Authorization: `Bearer ${cleanKey}` }, {

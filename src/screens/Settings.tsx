@@ -5,7 +5,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Notifications from 'expo-notifications';
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, Switch, View } from 'react-native';
+import { Alert, AppState, Linking, Platform, Pressable, Switch, View } from 'react-native';
 import { dateStr, bytes, timeStr } from '../lib/format';
 import { PROVIDERS, askLaddu } from '../services/ai';
 import { performBackup, performCommonBackup, retrieveAllFromTelegram } from '../services/autobackup';
@@ -16,16 +16,22 @@ import {
   AppPermissionsSnapshot,
   grantContactsPermission,
   grantExactAlarmPermission,
+  grantMediaPermission,
   grantMicrophonePermission,
   grantNotificationsPermission,
-  grantPhotosPermission,
-  grantVideosPermission,
   inspectAppPermissions,
 } from '../services/permissions';
 import { KEYS, secure } from '../services/secure';
 import { biometricAvailable, biometricPrompt, NEW_PIN_LENGTH, PinLength, pinLength, savePin, verifyPin } from '../services/security';
 import { telegramStorage, TelegramAccount, TelegramAuthStatus } from '../services/telegram';
-import { checkForUpdates, downloadAndInstallApk, retryLaunchApkInstaller, UpdateCheck } from '../services/updates';
+import {
+  canRequestPackageInstalls,
+  checkForUpdates,
+  downloadAndInstallApk,
+  getInstalledVersion,
+  retryLaunchApkInstaller,
+  UpdateCheck,
+} from '../services/updates';
 import { formatBytes, useCloudStorage } from '../state/cloudStorage';
 import { useApp } from '../state/store';
 import { useUI } from '../state/ui';
@@ -48,12 +54,13 @@ export function Profile({ onClose }: { onClose: () => void }) {
   const [dlProgress, setDlProgress] = useState<number | null>(null);
   const [dlStatus, setDlStatus] = useState<string | null>(null);
   const [downloadedApk, setDownloadedApk] = useState<string | null>(null);
+  const [waitingInstallPerm, setWaitingInstallPerm] = useState(false);
+  const [installedVersion, setInstalledVersion] = useState(Constants.expoConfig?.version ?? '0.0.0');
   const [cacheSheet, setCacheSheet] = useState(false);
   const [cacheInfo, setCacheInfo] = useState<CacheInfo | null>(null);
   const [permSheet, setPermSheet] = useState(false);
   const [perms, setPerms] = useState<AppPermissionsSnapshot>({
-    photos: { state: 'denied', granted: false, canAskAgain: true },
-    videos: { state: 'denied', granted: false, canAskAgain: true },
+    media: { state: 'denied', granted: false, canAskAgain: true },
     notifications: { state: 'denied', granted: false, canAskAgain: true },
     contacts: { state: 'denied', granted: false, canAskAgain: true },
     exactAlarms: { state: Platform.OS !== 'android' ? 'granted' : 'denied', granted: Platform.OS !== 'android', canAskAgain: true },
@@ -61,8 +68,12 @@ export function Profile({ onClose }: { onClose: () => void }) {
   });
 
   const lastBackup = settings.lastBackupAt ? `${dateStr(settings.lastBackupAt)}, ${timeStr(new Date(settings.lastBackupAt))}` : 'Never backed up';
-  const installedVersion = Constants.expoConfig?.version ?? '0.0.0';
+  const isDownloading = dlProgress !== null && dlProgress < 1;
   const queueCount = files.filter((f) => f.uploadStatus !== 'backed_up').length;
+
+  useEffect(() => {
+    void getInstalledVersion(Constants.expoConfig?.version ?? '0.0.0').then(setInstalledVersion).catch(() => {});
+  }, []);
 
   async function refreshCache() {
     if (Platform.OS !== 'android') return;
@@ -75,31 +86,77 @@ export function Profile({ onClose }: { onClose: () => void }) {
     } catch { /* ignore */ }
   }
 
-  async function checkUpdates() {
-    setUpdateState({ kind: 'checking' });
-    setDlProgress(null);
-    setDlStatus(null);
-    setDownloadedApk(null);
-    try { setUpdateState(await checkForUpdates(installedVersion)); }
-    catch (error) { setUpdateState({ kind: 'failed', message: error instanceof Error ? error.message : 'Could not check for updates.' }); }
+  function applyInstallerStatus(status: 'installer_launched' | 'permission_required') {
+    if (status === 'permission_required') {
+      setWaitingInstallPerm(true);
+      setDlStatus('Allow "Install unknown apps" in Android settings — installation will resume when you return.');
+    } else {
+      setWaitingInstallPerm(false);
+      setDlStatus('Android package installer opened. Tap Install/Update to finish.');
+    }
   }
+
+  async function launchInstaller(apkPath: string) {
+    try {
+      applyInstallerStatus(await retryLaunchApkInstaller(apkPath));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not open Android package installer.';
+      setWaitingInstallPerm(false);
+      setDlStatus(message);
+      showToast(message, 'error');
+    }
+  }
+
+  useEffect(() => {
+    if (!waitingInstallPerm || !downloadedApk || Platform.OS !== 'android') return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void (async () => {
+        try {
+          if (await canRequestPackageInstalls()) {
+            setWaitingInstallPerm(false);
+            await launchInstaller(downloadedApk);
+          }
+        } catch { /* ignore */ }
+      })();
+    });
+    return () => sub.remove();
+  }, [waitingInstallPerm, downloadedApk]);
 
   async function startApkDownload(apkUrl: string) {
     setDlProgress(0);
     setDlStatus('Downloading & validating APK…');
+    setWaitingInstallPerm(false);
     try {
       const res = await downloadAndInstallApk(apkUrl, (p) => setDlProgress(p.progress));
       setDownloadedApk(res.apkPath);
       setDlProgress(1);
-      setDlStatus(
-        res.status === 'permission_required'
-          ? 'Allow "Install unknown apps" in Android settings, then tap Install APK.'
-          : 'Android package installer opened for your confirmation.'
-      );
+      applyInstallerStatus(res.status);
     } catch (error) {
       setDlProgress(null);
+      setWaitingInstallPerm(false);
       setDlStatus(error instanceof Error ? error.message : 'APK download failed.');
       showToast(error instanceof Error ? error.message : 'APK download failed.', 'error');
+    }
+  }
+
+  async function checkUpdates() {
+    if (updateState?.kind === 'checking' || isDownloading) return;
+    setUpdateState({ kind: 'checking' });
+    setDlProgress(null);
+    setDlStatus(null);
+    setDownloadedApk(null);
+    setWaitingInstallPerm(false);
+    try {
+      const currentVersion = await getInstalledVersion(installedVersion);
+      setInstalledVersion(currentVersion);
+      const result = await checkForUpdates(currentVersion);
+      setUpdateState(result);
+      if (result.kind === 'available' && Platform.OS === 'android') {
+        await startApkDownload(result.apkUrl);
+      }
+    } catch (error) {
+      setUpdateState({ kind: 'failed', message: error instanceof Error ? error.message : 'Could not check for updates.' });
     }
   }
 
@@ -209,7 +266,14 @@ export function Profile({ onClose }: { onClose: () => void }) {
             </T>
           </View>
         </View>
-        <Button title="Check for updates" icon="refresh" variant="soft" loading={updateState?.kind === 'checking'} onPress={checkUpdates} />
+        <Button
+          title={isDownloading ? 'Downloading update…' : 'Check for updates'}
+          icon="refresh"
+          variant="soft"
+          loading={updateState?.kind === 'checking' || isDownloading}
+          disabled={updateState?.kind === 'checking' || isDownloading}
+          onPress={checkUpdates}
+        />
         {dlProgress !== null && (
           <View style={{ marginTop: 12 }}>
             <Bar value={dlProgress} color={ACCENT} height={7} />
@@ -221,10 +285,10 @@ export function Profile({ onClose }: { onClose: () => void }) {
           <View style={{ marginTop: 10, gap: 8 }}>
             {Platform.OS === 'android' && (
               downloadedApk ? (
-                <Button title="Install APK" icon="download" onPress={() => void retryLaunchApkInstaller(downloadedApk)} />
-              ) : (
-                <Button title="Download & Install APK" icon="cloud-download" loading={dlProgress !== null && dlProgress < 1} onPress={() => void startApkDownload(updateState.apkUrl)} />
-              )
+                <Button title="Install APK" icon="download" onPress={() => void launchInstaller(downloadedApk)} />
+              ) : !isDownloading ? (
+                <Button title="Retry Download & Install" icon="cloud-download" onPress={() => void startApkDownload(updateState.apkUrl)} />
+              ) : null
             )}
             <Button title="Open GitHub release" icon="open-outline" variant="soft" small onPress={() => openUpdateRelease(updateState.releaseUrl)} />
             <T v="cap" style={{ marginTop: 4, lineHeight: 17 }}>APK packages are validated before launching Android’s system installer for your explicit confirmation.</T>
@@ -270,8 +334,7 @@ export function Profile({ onClose }: { onClose: () => void }) {
       <Sheet visible={permSheet} onClose={() => setPermSheet(false)} title="Permissions">
         <Card pad={8} style={{ marginBottom: 14 }}>
           {[
-            { icon: 'images-outline' as const, color: accents.storage, title: 'Photos', entry: perms.photos, onGrant: async () => { await grantPhotosPermission(); await refreshPerms(); } },
-            { icon: 'videocam-outline' as const, color: '#0A84FF', title: 'Videos', entry: perms.videos, onGrant: async () => { await grantVideosPermission(); await refreshPerms(); } },
+            { icon: 'images-outline' as const, color: accents.storage, title: 'Photos & Videos', entry: perms.media, onGrant: async () => { await grantMediaPermission(); await refreshPerms(); } },
             { icon: 'notifications-outline' as const, color: accents.tasks, title: 'Notifications', entry: perms.notifications, onGrant: async () => { await grantNotificationsPermission(); await refreshPerms(); } },
             { icon: 'people-outline' as const, color: accents.money, title: 'Contacts', entry: perms.contacts, onGrant: async () => { await grantContactsPermission(); await refreshPerms(); } },
             { icon: 'alarm-outline' as const, color: '#FF6B35', title: 'Exact reminders', entry: perms.exactAlarms, onGrant: async () => { await grantExactAlarmPermission(); await refreshPerms(); } },
@@ -601,6 +664,9 @@ export function AiScreen({ onClose }: { onClose: () => void }) {
         <T v="small" style={{ marginTop: 4, marginBottom: 14 }}>{saved[p.id] ? 'A key is saved on this phone. Paste a new one to replace it.' : `Get a key at ${p.keyUrl}`}</T>
         <Field value={key} onChangeText={setKey} placeholder={p.keyHint} secure autoCapitalize="none" />
         <Field label="Model" value={settings.aiModels[p.id]} onChangeText={(v) => { const nextModels = { ...settings.aiModels, [p.id]: v.trim() }; setSettings({ aiModels: nextModels }); void pushLadduConfig(undefined, p.id, nextModels); }} autoCapitalize="none" />
+        <View style={{ marginBottom: 14 }}>
+          <Chips accent={ACCENT} value={settings.aiModels[p.id]} onChange={(m) => { const nextModels = { ...settings.aiModels, [p.id]: m }; setSettings({ aiModels: nextModels }); void pushLadduConfig(undefined, p.id, nextModels); }} options={p.models.map((m) => ({ key: m, label: m }))} />
+        </View>
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1 }}><Button title="Save key" onPress={saveKey} disabled={!key} small /></View>
           <View style={{ flex: 1 }}><Button title="Test" variant="soft" onPress={test} loading={testing} small /></View>

@@ -13,6 +13,17 @@ import { StorageChannelInfo, telegramStorage } from '../services/telegram';
 export const CLOUD_DB_KEY = 'pattuvault.cloud-storage.v1';
 const LEGACY_STORAGE_KEY = 'pattuvault.unified-storage.v2';
 export const DISPLAY_CAPACITY_BYTES = 100 * 1024 ** 4; // 100 TB UI display capacity (not Telegram server quota)
+const CHUNK_THRESHOLD_BYTES = 1800 * 1024 * 1024; // 1.76 GiB per Telegram part (works for both 2 GB free & 4 GB Premium limits)
+
+export interface CloudFileChunk {
+  index: number;
+  total: number;
+  size: number;
+  telegramMessageId: string;
+  telegramFileId?: number;
+  telegramRemoteId?: string;
+  telegramUniqueId?: string;
+}
 
 export type StorageScope = 'photos' | 'files';
 export type UploadStatus = 'pending' | 'uploading' | 'paused' | 'backed_up' | 'failed';
@@ -46,6 +57,7 @@ export interface CloudFile {
   sourceMediaId?: string;
   stagedTemp?: boolean;
   localThumbPath?: string;
+  chunks?: CloudFileChunk[];
   error?: string;
 }
 
@@ -53,6 +65,7 @@ export interface UploadRuntime {
   fileId: string;
   tempMessageId?: string;
   tdFileId?: number;
+  chunkBaseBytes?: number;
   uploadedBytes: number;
   totalBytes: number;
   progress: number;
@@ -99,6 +112,45 @@ export function classifyMime(mimeType: string): FileKindGroup {
     return 'document';
   }
   return 'other';
+}
+
+const EXT_MIME_MAP: Record<string, string> = {
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  pdf: 'application/pdf',
+  apk: 'application/vnd.android.package-archive',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+};
+
+function inferPickedMime(name: string | undefined, mime: string | undefined): string {
+  const clean = (mime || '').trim();
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const ext = (name || '').split('.').pop()?.toLowerCase() ?? '';
+  return EXT_MIME_MAP[ext] || clean || 'application/octet-stream';
 }
 
 export function scopeForMime(mimeType: string): StorageScope {
@@ -276,10 +328,12 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
         ? s.uploads[matchedUploadFileId]
         : Object.values(s.uploads).find((u) => u.tdFileId === ev.fileId);
       if (uploadEntry) {
-        const total = Math.max(ev.size || 0, ev.expectedSize || 0, uploadEntry.totalBytes || 0);
-        const uploaded = Math.max(0, Math.min(total || ev.uploadedSize, ev.uploadedSize || 0));
+        const chunkBase = uploadEntry.chunkBaseBytes ?? 0;
+        const partTotal = Math.max(ev.size || 0, ev.expectedSize || 0);
+        const total = Math.max(uploadEntry.totalBytes || 0, chunkBase + partTotal);
+        const uploaded = Math.max(0, Math.min(total || (chunkBase + ev.uploadedSize), chunkBase + Math.max(0, ev.uploadedSize || 0)));
         const now = Date.now();
-        const isDone = ev.isUploadingCompleted || (total > 0 && uploaded >= total);
+        const isDone = (ev.isUploadingCompleted || (partTotal > 0 && (ev.uploadedSize || 0) >= partTotal)) && uploaded >= total;
         const lastUi = lastUploadUiAt.get(uploadEntry.fileId) ?? 0;
         if (!isDone && now - lastUi < 200) {
           // Throttle non-terminal upload progress UI emissions to keep JS/UI responsive & save battery
@@ -552,10 +606,165 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
             },
           }));
 
-          // Lazily stage only the currently uploading content:// URI on native background pool
+          // Inspect true byte size first so >1.76 GiB files stream in chunks without duplicating 8+ GB on disk
           let uploadLocalPath = nextFile.localPath;
           let uploadSize = nextFile.size;
           let isStagedTemp = !!nextFile.stagedTemp;
+          if (Platform.OS === 'android') {
+            const info = await nativeFiles.getFileInfo(uploadLocalPath).catch(() => null);
+            if (info?.size && info.size > 0) {
+              uploadSize = info.size;
+              set((prev) => ({
+                files: prev.files.map((f) => (f.id === nextFile.id ? { ...f, size: uploadSize } : f)),
+                uploads: {
+                  ...prev.uploads,
+                  [nextFile.id]: { ...(prev.uploads[nextFile.id] ?? { fileId: nextFile.id, uploadedBytes: 0, totalBytes: uploadSize, progress: 0, speedBps: 0, remainingBytes: uploadSize }), totalBytes: uploadSize, remainingBytes: uploadSize },
+                },
+              }));
+            }
+          }
+
+          if (Platform.OS === 'android' && uploadSize > CHUNK_THRESHOLD_BYTES) {
+            const totalParts = Math.ceil(uploadSize / CHUNK_THRESHOLD_BYTES);
+            const folderPath = folderPathFor(get().folders, nextFile.folderId);
+            const uploadedChunks: CloudFileChunk[] = [];
+            speedTrackers.set(nextFile.id, { lastBytes: 0, lastAt: Date.now(), emaBps: 0 });
+
+            for (let partIdx = 0; partIdx < totalParts; partIdx += 1) {
+              const cur = get().files.find((f) => f.id === nextFile.id);
+              if (!cur || cur.uploadStatus === 'paused') break;
+
+              const offset = partIdx * CHUNK_THRESHOLD_BYTES;
+              const partLen = Math.min(CHUNK_THRESHOLD_BYTES, uploadSize - offset);
+              void nativeFiles.setTransferForeground(
+                true,
+                'Pattu Cloud Upload',
+                `Uploading ${nextFile.name} (Part ${partIdx + 1}/${totalParts})`
+              );
+
+              const partStaged = await nativeFiles.stageFileChunk(
+                uploadLocalPath,
+                offset,
+                partLen,
+                `${nextFile.name}.part${String(partIdx + 1).padStart(2, '0')}of${String(totalParts).padStart(2, '0')}`
+              );
+
+              try {
+                const afterStage = get().files.find((f) => f.id === nextFile.id);
+                if (!afterStage || afterStage.uploadStatus === 'paused') {
+                  await nativeFiles.deleteLocalFile(partStaged.path).catch(() => {});
+                  break;
+                }
+
+                const caption = encodeMeta('PVLT2:', {
+                  v: 2,
+                  id: nextFile.id,
+                  name: nextFile.name,
+                  folderId: nextFile.folderId,
+                  folderPath,
+                  scope: nextFile.scope,
+                  mime: nextFile.mimeType,
+                  size: uploadSize,
+                  createdAt: nextFile.createdAt,
+                  chunkIndex: partIdx,
+                  chunkTotal: totalParts,
+                  partSize: partStaged.size || partLen,
+                });
+
+                set((prev) => ({
+                  uploads: {
+                    ...prev.uploads,
+                    [nextFile.id]: {
+                      ...(prev.uploads[nextFile.id] ?? { fileId: nextFile.id, uploadedBytes: offset, totalBytes: uploadSize, progress: offset / uploadSize, speedBps: 0, remainingBytes: uploadSize - offset }),
+                      chunkBaseBytes: offset,
+                      totalBytes: uploadSize,
+                    },
+                  },
+                }));
+
+                const queued = await telegramStorage.uploadCloudFile(partStaged.path, caption, null, 0, 0);
+                tdFileIdForMap = queued.fileId;
+                if (queued.fileId) tdFileToUploadFileId.set(queued.fileId, nextFile.id);
+
+                set((prev) => ({
+                  uploads: {
+                    ...prev.uploads,
+                    [nextFile.id]: {
+                      ...prev.uploads[nextFile.id],
+                      tempMessageId: queued.tempMessageId,
+                      tdFileId: queued.fileId,
+                    },
+                  },
+                }));
+
+                const currentFile = get().files.find((f) => f.id === nextFile.id);
+                if (!currentFile || currentFile.uploadStatus === 'paused') {
+                  await telegramStorage.cancelUpload(queued.tempMessageId).catch(() => {});
+                  break;
+                }
+
+                const completed = await new Promise<{
+                  messageId: string;
+                  fileId: number;
+                  remoteId: string;
+                  uniqueId: string;
+                  thumbFileId: number;
+                  thumbPath: string;
+                  size: number;
+                }>((resolve, reject) => {
+                  pendingUploadWaiters.set(queued.tempMessageId, { fileId: nextFile.id, resolve, reject });
+                });
+
+                if (tdFileIdForMap) {
+                  tdFileToUploadFileId.delete(tdFileIdForMap);
+                  tdFileIdForMap = undefined;
+                }
+
+                uploadedChunks.push({
+                  index: partIdx,
+                  total: totalParts,
+                  size: completed.size || partStaged.size || partLen,
+                  telegramMessageId: completed.messageId,
+                  telegramFileId: completed.fileId || queued.fileId,
+                  telegramRemoteId: completed.remoteId,
+                  telegramUniqueId: completed.uniqueId,
+                });
+              } finally {
+                await nativeFiles.deleteLocalFile(partStaged.path).catch(() => {});
+              }
+            }
+
+            if (uploadedChunks.length === totalParts) {
+              set((prev) => {
+                const nextUploads = { ...prev.uploads };
+                delete nextUploads[nextFile.id];
+                return {
+                  uploads: nextUploads,
+                  files: prev.files.map((f) =>
+                    f.id === nextFile.id
+                      ? {
+                          ...f,
+                          uploadStatus: 'backed_up',
+                          telegramMessageId: uploadedChunks[0].telegramMessageId,
+                          telegramFileId: uploadedChunks[0].telegramFileId,
+                          telegramRemoteId: uploadedChunks[0].telegramRemoteId,
+                          telegramUniqueId: uploadedChunks[0].telegramUniqueId,
+                          size: uploadSize,
+                          chunks: uploadedChunks,
+                          stagedTemp: false,
+                          error: undefined,
+                        }
+                      : f
+                  ),
+                };
+              });
+              speedTrackers.delete(nextFile.id);
+              lastUploadUiAt.delete(nextFile.id);
+              scheduleSave(get);
+            }
+            continue;
+          }
+
           if (Platform.OS === 'android' && uploadLocalPath.startsWith('content://')) {
             const staged = await nativeFiles.stageContentUri(uploadLocalPath, nextFile.name);
             uploadLocalPath = staged.path;
@@ -1049,6 +1258,9 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
             mime?: string;
             size?: number;
             createdAt?: number;
+            chunkIndex?: number;
+            chunkTotal?: number;
+            partSize?: number;
           }>(msg.caption, 'PVLT2:');
           const v1 = !v2 ? decodeMeta<{ name: string; path: string; kind: string }>(msg.caption, 'PVLT1:') : null;
 
@@ -1081,18 +1293,37 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
           const existingIdx = currentFiles.findIndex(
             (f) => f.telegramMessageId === msg.messageId || (v2?.id && f.id === v2.id)
           );
+          const isChunked = typeof v2?.chunkTotal === 'number' && v2.chunkTotal > 1 && typeof v2.chunkIndex === 'number';
+          const chunkRec: CloudFileChunk | null = isChunked
+            ? {
+                index: v2!.chunkIndex!,
+                total: v2!.chunkTotal!,
+                size: v2?.partSize || msg.size || 0,
+                telegramMessageId: msg.messageId,
+                telegramFileId: msg.fileId,
+                telegramRemoteId: msg.remoteId,
+                telegramUniqueId: msg.uniqueId,
+              }
+            : null;
 
           if (existingIdx >= 0) {
             const cur = currentFiles[existingIdx];
+            const mergedChunks = chunkRec
+              ? [
+                  ...(cur.chunks ?? []).filter((c) => c.index !== chunkRec.index),
+                  chunkRec,
+                ].sort((a, b) => a.index - b.index)
+              : cur.chunks;
             currentFiles[existingIdx] = {
               ...cur,
-              telegramMessageId: msg.messageId,
-              telegramFileId: msg.fileId || cur.telegramFileId,
-              telegramRemoteId: msg.remoteId || cur.telegramRemoteId,
-              telegramUniqueId: msg.uniqueId || cur.telegramUniqueId,
+              telegramMessageId: !chunkRec || chunkRec.index === 0 ? msg.messageId : cur.telegramMessageId || msg.messageId,
+              telegramFileId: !chunkRec || chunkRec.index === 0 ? (msg.fileId || cur.telegramFileId) : cur.telegramFileId,
+              telegramRemoteId: !chunkRec || chunkRec.index === 0 ? (msg.remoteId || cur.telegramRemoteId) : cur.telegramRemoteId,
+              telegramUniqueId: !chunkRec || chunkRec.index === 0 ? (msg.uniqueId || cur.telegramUniqueId) : cur.telegramUniqueId,
               thumbFileId: msg.thumbFileId || cur.thumbFileId,
               localThumbPath: msg.thumbLocalPath || cur.localThumbPath,
-              localPath: msg.isDownloadingCompleted && msg.localPath ? msg.localPath : cur.localPath,
+              localPath: !chunkRec && msg.isDownloadingCompleted && msg.localPath ? msg.localPath : cur.localPath,
+              chunks: mergedChunks,
               uploadStatus: 'backed_up',
             };
             updated += 1;
@@ -1111,7 +1342,8 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
               size: v2?.size || msg.size || 0,
               createdAt: v2?.createdAt || (msg.date ? msg.date * 1000 : Date.now()),
               uploadStatus: 'backed_up',
-              localPath: msg.isDownloadingCompleted && msg.localPath ? msg.localPath : undefined,
+              chunks: chunkRec ? [chunkRec] : undefined,
+              localPath: !chunkRec && msg.isDownloadingCompleted && msg.localPath ? msg.localPath : undefined,
               localThumbPath: msg.thumbLocalPath || undefined,
             });
             added += 1;
@@ -1218,7 +1450,7 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
 
       const nowTs = Date.now();
       const added: CloudFile[] = result.assets.map((asset, i) => {
-        const mimeType = asset.mimeType || 'application/octet-stream';
+        const mimeType = inferPickedMime(asset.name, asset.mimeType);
         const resolvedScope = scope ?? scopeForMime(mimeType);
         return {
           id: uid(),
@@ -1572,6 +1804,12 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
           newDeletedMsgIds.add(f.telegramMessageId);
           if (deleteCloudOriginals) cloudMsgIdsToDelete.add(f.telegramMessageId);
         }
+        f.chunks?.forEach((c) => {
+          if (c.telegramMessageId) {
+            newDeletedMsgIds.add(c.telegramMessageId);
+            if (deleteCloudOriginals) cloudMsgIdsToDelete.add(c.telegramMessageId);
+          }
+        });
         if (f.telegramUniqueId) deletedUniqueIds.add(f.telegramUniqueId);
         const rt = get().uploads[f.id];
         if (rt?.tempMessageId) {
@@ -1657,6 +1895,91 @@ export const useCloudStorage = create<CloudStorageState>((set, get) => {
 
       if (Platform.OS !== 'android') {
         throw new Error('Telegram downloads require the Android TDLib runtime.');
+      }
+
+      if (file.chunks && file.chunks.length > 1) {
+        const sortedChunks = [...file.chunks].sort((a, b) => a.index - b.index);
+        const partPaths: string[] = [];
+        let downloadedAccum = 0;
+
+        set((prev) => ({
+          downloads: {
+            ...prev.downloads,
+            [fileId]: {
+              fileId,
+              status: 'downloading',
+              downloadedBytes: 0,
+              totalBytes: file.size,
+              progress: 0,
+            },
+          },
+        }));
+
+        try {
+          for (const chunk of sortedChunks) {
+            let chunkTdId = chunk.telegramFileId;
+            if (!chunkTdId && chunk.telegramRemoteId) {
+              const resolved = await telegramStorage.getRemoteFile(chunk.telegramRemoteId);
+              chunkTdId = resolved.fileId;
+            }
+            if (!chunkTdId) throw new Error(`Missing Telegram file reference for part ${chunk.index + 1}.`);
+            tdFileToDownloadFileId.set(chunkTdId, fileId);
+            const initial = await telegramStorage.downloadFile(chunkTdId);
+            const partPath =
+              initial.isDownloadingCompleted && initial.localPath
+                ? initial.localPath
+                : await new Promise<string>((resolve, reject) => {
+                    pendingDownloadWaiters.set(chunkTdId!, { resolve, reject });
+                  });
+            tdFileToDownloadFileId.delete(chunkTdId);
+            partPaths.push(partPath);
+            downloadedAccum += chunk.size || 0;
+            set((prev) => ({
+              downloads: {
+                ...prev.downloads,
+                [fileId]: {
+                  fileId,
+                  tdFileId: chunkTdId,
+                  status: 'downloading',
+                  downloadedBytes: Math.min(file.size, downloadedAccum),
+                  totalBytes: file.size,
+                  progress: file.size > 0 ? Math.min(0.98, downloadedAccum / file.size) : 0.5,
+                },
+              },
+            }));
+          }
+
+          const merged = await nativeFiles.mergeFileChunks(partPaths, file.name);
+          set((prev) => ({
+            downloads: {
+              ...prev.downloads,
+              [fileId]: {
+                fileId,
+                status: 'completed',
+                downloadedBytes: merged.size || file.size,
+                totalBytes: merged.size || file.size,
+                progress: 1,
+                localPath: merged.path,
+              },
+            },
+            files: prev.files.map((f) => (f.id === fileId ? { ...f, localPath: merged.path } : f)),
+          }));
+          scheduleSave(get);
+          return merged.path;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Download failed.';
+          set((prev) => ({
+            downloads: {
+              ...prev.downloads,
+              [fileId]: {
+                ...(prev.downloads[fileId] ?? { fileId, downloadedBytes: 0, totalBytes: file.size, progress: 0 }),
+                status: 'failed',
+                error: msg,
+              },
+            },
+          }));
+          throw err;
+        }
       }
 
       let tdFileId = file.telegramFileId;

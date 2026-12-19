@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import type { CloudFile } from '../state/cloudStorage';
+import { classifyMime, type CloudFile } from '../state/cloudStorage';
 import { MoneyEntry, Task } from '../types';
 
 type NativeBridge = {
@@ -15,11 +15,16 @@ export function syncHomeWidgets(tasks: Task[], money: MoneyEntry[], locked = fal
   let usedBytes = 0;
   let photosCount = 0;
   let videosCount = 0;
+  let docsCount = 0;
+  let otherCount = 0;
   let backedUpCount = 0;
   for (const f of files) {
     usedBytes += Math.max(0, f.size || 0);
-    if (f.mimeType?.startsWith('image/')) photosCount += 1;
-    else if (f.mimeType?.startsWith('video/')) videosCount += 1;
+    const grp = classifyMime(f.mimeType);
+    if (grp === 'photo') photosCount += 1;
+    else if (grp === 'video') videosCount += 1;
+    else if (grp === 'document') docsCount += 1;
+    else otherCount += 1;
     if (f.uploadStatus === 'backed_up') backedUpCount += 1;
   }
   const payload = {
@@ -27,6 +32,7 @@ export function syncHomeWidgets(tasks: Task[], money: MoneyEntry[], locked = fal
     tasks: tasks.map((t) => ({
       id: t.id,
       title: t.title,
+      category: t.category ?? 'general',
       dueAt: t.dueAt,
       done: t.done,
       alarm: !!t.alarm,
@@ -46,6 +52,8 @@ export function syncHomeWidgets(tasks: Task[], money: MoneyEntry[], locked = fal
       filesCount: files.length,
       photosCount,
       videosCount,
+      docsCount,
+      otherCount,
       backedUpCount,
     },
     updatedAt: new Date().toISOString(),

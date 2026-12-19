@@ -17,35 +17,56 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:src="@drawable/pv_ic_alarm"
-            android:contentDescription="Reminders" />
+        <FrameLayout
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:background="@drawable/pv_widget_icon_bg_teal">
+            <ImageView
+                android:layout_width="17dp"
+                android:layout_height="17dp"
+                android:layout_gravity="center"
+                android:src="@drawable/pv_ic_alarm"
+                android:contentDescription="Reminders" />
+        </FrameLayout>
 
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:text="Today's Reminders"
-            android:textColor="#0F172A"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:layout_marginStart="9dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/pv_rem_heading"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Today's Reminders"
+                android:textColor="#0F172A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/pv_rem_date"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Today"
+                android:textColor="#475569"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/pv_rem_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/pv_widget_pill_ok_bg"
-            android:text="0 Due"
+            android:text="Clear"
             android:textColor="#059669"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold"
-            android:paddingStart="9dp"
-            android:paddingEnd="9dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp" />
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp" />
     </LinearLayout>
 
     <LinearLayout
@@ -62,28 +83,26 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:background="@drawable/pv_widget_tile_bg"
+            android:background="@drawable/pv_widget_inner_card_bg"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
             android:paddingTop="7dp"
             android:paddingBottom="7dp">
 
-            <TextView
-                android:id="@+id/pv_rem_time1"
-                android:layout_width="64dp"
-                android:layout_height="wrap_content"
-                android:text="9:00 AM"
-                android:textColor="#4338CA"
-                android:textSize="11.5sp"
-                android:textStyle="bold"
-                android:maxLines="1" />
+            <ImageView
+                android:id="@+id/pv_rem_bar1"
+                android:layout_width="4dp"
+                android:layout_height="22dp"
+                android:src="@drawable/pv_widget_bar_accent"
+                android:contentDescription="" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:orientation="vertical"
-                android:layout_marginStart="6dp">
+                android:layout_marginStart="9dp"
+                android:layout_marginEnd="6dp">
 
                 <TextView
                     android:id="@+id/pv_rem_title1"
@@ -101,12 +120,26 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text=""
-                    android:textColor="#64748B"
-                    android:textSize="11.5sp"
+                    android:textColor="#475569"
+                    android:textSize="10.5sp"
                     android:maxLines="1"
                     android:ellipsize="end"
                     android:visibility="gone" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/pv_rem_time1"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pv_widget_pill_bg"
+                android:text="9:00 AM"
+                android:textColor="#4338CA"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp" />
         </LinearLayout>
 
         <!-- Row 2 -->
@@ -116,29 +149,27 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:background="@drawable/pv_widget_tile_bg"
+            android:background="@drawable/pv_widget_inner_card_bg"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
             android:paddingTop="7dp"
             android:paddingBottom="7dp"
-            android:layout_marginTop="6dp">
+            android:layout_marginTop="5dp">
 
-            <TextView
-                android:id="@+id/pv_rem_time2"
-                android:layout_width="64dp"
-                android:layout_height="wrap_content"
-                android:text="11:30 AM"
-                android:textColor="#4338CA"
-                android:textSize="11.5sp"
-                android:textStyle="bold"
-                android:maxLines="1" />
+            <ImageView
+                android:id="@+id/pv_rem_bar2"
+                android:layout_width="4dp"
+                android:layout_height="22dp"
+                android:src="@drawable/pv_widget_bar_emerald"
+                android:contentDescription="" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:orientation="vertical"
-                android:layout_marginStart="6dp">
+                android:layout_marginStart="9dp"
+                android:layout_marginEnd="6dp">
 
                 <TextView
                     android:id="@+id/pv_rem_title2"
@@ -156,12 +187,26 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text=""
-                    android:textColor="#64748B"
-                    android:textSize="11.5sp"
+                    android:textColor="#475569"
+                    android:textSize="10.5sp"
                     android:maxLines="1"
                     android:ellipsize="end"
                     android:visibility="gone" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/pv_rem_time2"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pv_widget_pill_bg"
+                android:text=""
+                android:textColor="#059669"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp" />
         </LinearLayout>
 
         <!-- Row 3 -->
@@ -171,29 +216,27 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:background="@drawable/pv_widget_tile_bg"
+            android:background="@drawable/pv_widget_inner_card_bg"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
             android:paddingTop="7dp"
             android:paddingBottom="7dp"
-            android:layout_marginTop="6dp">
+            android:layout_marginTop="5dp">
 
-            <TextView
-                android:id="@+id/pv_rem_time3"
-                android:layout_width="64dp"
-                android:layout_height="wrap_content"
-                android:text="5:00 PM"
-                android:textColor="#4338CA"
-                android:textSize="11.5sp"
-                android:textStyle="bold"
-                android:maxLines="1" />
+            <ImageView
+                android:id="@+id/pv_rem_bar3"
+                android:layout_width="4dp"
+                android:layout_height="22dp"
+                android:src="@drawable/pv_widget_bar_amber"
+                android:contentDescription="" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:orientation="vertical"
-                android:layout_marginStart="6dp">
+                android:layout_marginStart="9dp"
+                android:layout_marginEnd="6dp">
 
                 <TextView
                     android:id="@+id/pv_rem_title3"
@@ -211,12 +254,160 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text=""
-                    android:textColor="#64748B"
-                    android:textSize="11.5sp"
+                    android:textColor="#475569"
+                    android:textSize="10.5sp"
                     android:maxLines="1"
                     android:ellipsize="end"
                     android:visibility="gone" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/pv_rem_time3"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pv_widget_pill_bg"
+                android:text=""
+                android:textColor="#D97706"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp" />
+        </LinearLayout>
+
+        <!-- Row 4 -->
+        <LinearLayout
+            android:id="@+id/pv_rem_row4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/pv_widget_inner_card_bg"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:layout_marginTop="5dp">
+
+            <ImageView
+                android:id="@+id/pv_rem_bar4"
+                android:layout_width="4dp"
+                android:layout_height="22dp"
+                android:src="@drawable/pv_widget_bar_sky"
+                android:contentDescription="" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:layout_marginStart="9dp"
+                android:layout_marginEnd="6dp">
+
+                <TextView
+                    android:id="@+id/pv_rem_title4"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textColor="#0F172A"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/pv_rem_contact4"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textColor="#475569"
+                    android:textSize="10.5sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/pv_rem_time4"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pv_widget_pill_bg"
+                android:text=""
+                android:textColor="#0284C7"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp" />
+        </LinearLayout>
+
+        <!-- Row 5 -->
+        <LinearLayout
+            android:id="@+id/pv_rem_row5"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/pv_widget_inner_card_bg"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="7dp"
+            android:paddingBottom="7dp"
+            android:layout_marginTop="5dp">
+
+            <ImageView
+                android:id="@+id/pv_rem_bar5"
+                android:layout_width="4dp"
+                android:layout_height="22dp"
+                android:src="@drawable/pv_widget_bar_accent"
+                android:contentDescription="" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:layout_marginStart="9dp"
+                android:layout_marginEnd="6dp">
+
+                <TextView
+                    android:id="@+id/pv_rem_title5"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textColor="#0F172A"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/pv_rem_contact5"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textColor="#475569"
+                    android:textSize="10.5sp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/pv_rem_time5"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pv_widget_pill_bg"
+                android:text=""
+                android:textColor="#4338CA"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -226,7 +417,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:gravity="center"
-        android:background="@drawable/pv_widget_tile_bg"
+        android:background="@drawable/pv_widget_inner_card_bg"
         android:padding="16dp"
         android:layout_marginTop="10dp"
         android:visibility="gone">
@@ -235,7 +426,7 @@
             android:id="@+id/pv_rem_empty_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="No reminders today"
+            android:text="All clear for today"
             android:textColor="#0F172A"
             android:textSize="13.5sp"
             android:textStyle="bold" />
@@ -244,9 +435,9 @@
             android:id="@+id/pv_rem_empty_sub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="You're all caught up"
-            android:textColor="#64748B"
+            android:layout_marginTop="3dp"
+            android:text="No reminders scheduled"
+            android:textColor="#475569"
             android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

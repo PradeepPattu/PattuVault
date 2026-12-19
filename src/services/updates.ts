@@ -23,18 +23,57 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
+type GithubAsset = { name?: unknown; browser_download_url?: unknown };
+type GithubRelease = { tag_name?: unknown; html_url?: unknown; draft?: unknown; prerelease?: unknown; assets?: unknown };
+
+async function fetchReleaseCandidate(owner: string, repo: string): Promise<GithubRelease> {
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'PattuVault-App' };
+  const latestRes = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+    { headers }
+  );
+  if (latestRes.ok) {
+    const body: unknown = await latestRes.json();
+    if (!body || typeof body !== 'object') throw new Error('GitHub returned an invalid release response.');
+    return body as GithubRelease;
+  }
+  if (latestRes.status !== 404) {
+    throw new Error('Could not check GitHub Releases. Try again later.');
+  }
+
+  // Fallback when the newest GitHub release is marked as a pre-release (/releases/latest returns 404)
+  const listRes = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=10`,
+    { headers }
+  );
+  if (!listRes.ok) throw new Error('Could not check GitHub Releases. Try again later.');
+  const listBody: unknown = await listRes.json();
+  if (!Array.isArray(listBody)) throw new Error('GitHub returned an invalid release list.');
+
+  const published = listBody.filter(
+    (item): item is GithubRelease =>
+      !!item &&
+      typeof item === 'object' &&
+      (item as GithubRelease).draft !== true &&
+      typeof (item as GithubRelease).tag_name === 'string' &&
+      typeof (item as GithubRelease).html_url === 'string' &&
+      Array.isArray((item as GithubRelease).assets)
+  );
+  const withApk = published.find((rel) =>
+    (rel.assets as GithubAsset[]).some(
+      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+    )
+  );
+  const picked = withApk ?? published[0];
+  if (!picked) throw new Error('No published GitHub release was found.');
+  return picked;
+}
+
 export async function checkForUpdates(installedVersion: string): Promise<UpdateCheck> {
   const { owner, repo } = UPDATE_SOURCE;
   if (!owner || !repo) return { kind: 'unconfigured' };
 
-  const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json' },
-  });
-  if (!response.ok) throw new Error(response.status === 404 ? 'No published GitHub release was found.' : 'Could not check GitHub Releases. Try again later.');
-
-  const release: unknown = await response.json();
-  if (!release || typeof release !== 'object') throw new Error('GitHub returned an invalid release response.');
-  const data = release as { tag_name?: unknown; html_url?: unknown; assets?: unknown };
+  const data = await fetchReleaseCandidate(owner, repo);
   if (typeof data.tag_name !== 'string' || typeof data.html_url !== 'string' || !Array.isArray(data.assets)) {
     throw new Error('GitHub returned incomplete release information.');
   }
@@ -63,6 +102,15 @@ export async function downloadAndInstallApk(
   } finally {
     sub.remove();
   }
+}
+
+export async function getInstalledVersion(fallback: string): Promise<string> {
+  const info = await nativeFiles.getAppVersion();
+  return info?.versionName?.trim() || fallback;
+}
+
+export async function canRequestPackageInstalls(): Promise<boolean> {
+  return nativeFiles.canRequestPackageInstalls();
 }
 
 export async function retryLaunchApkInstaller(apkPath: string): Promise<'installer_launched' | 'permission_required'> {

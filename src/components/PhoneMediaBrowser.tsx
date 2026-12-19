@@ -256,12 +256,14 @@ export function PhoneMediaBrowser({
   const cloudFiles = useCloudStorage((s) => s.files);
   const downloads = useCloudStorage((s) => s.downloads);
   const addPhoneMediaToQueue = useCloudStorage((s) => s.addPhoneMediaToQueue);
+  const addPickedFiles = useCloudStorage((s) => s.addPickedFiles);
   const downloadFile = useCloudStorage((s) => s.downloadFile);
   const deleteFiles = useCloudStorage((s) => s.deleteFiles);
 
   const [permState, setPermState] = useState<MediaPermissionState>('denied');
   const [canAskAgain, setCanAskAgain] = useState(true);
   const [hasAccessibleItems, setHasAccessibleItems] = useState(true);
+  const [permDiagnostic, setPermDiagnostic] = useState<string>('');
   const [permChecked, setPermChecked] = useState(false);
 
   const [buckets, setBuckets] = useState<PhoneBucket[]>([]);
@@ -377,6 +379,7 @@ export function PhoneMediaBrowser({
         setPermState(st);
         setCanAskAgain(canAsk);
         setHasAccessibleItems(hasRows);
+        setPermDiagnostic(perm.diagnostic || '');
         setPermChecked(true);
 
         if (!granted) {
@@ -467,10 +470,25 @@ export function PhoneMediaBrowser({
 
   async function handleGrantMedia() {
     try {
-      await nativeFiles.requestMediaPermission(kind === 'video' ? 'videos' : 'photos');
+      const startedAt = Date.now();
+      const res = await nativeFiles.requestMediaPermission('both');
+      const elapsed = Date.now() - startedAt;
       await loadInitial(selectedBucket);
+      const hasPhotosAccess = res.photos === 'granted' || (res.photosHasItems ?? false);
+      const hasVideosAccess = res.videos === 'granted' || (res.videosHasItems ?? false);
+      const targetOk = kind === 'video' ? hasVideosAccess : hasPhotosAccess;
+      if (!targetOk && elapsed < 400) {
+        Alert.alert(
+          'Refresh Photos & Videos Permission',
+          'Android kept Photos blocked while Videos is allowed, so it skipped the prompt.\n\nTo fix it in Android Settings:\n1. Tap Open Settings\n2. Open Permissions → Photos and videos\n3. Tap "Don\'t allow", then tap "Always allow all"\n4. Return to PattuVault',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+          ]
+        );
+      }
     } catch {
-      showToast('Could not open media permission dialog.', 'error');
+      showToast('Could not open Photos & Videos permission dialog.', 'error');
     }
   }
 
@@ -695,23 +713,50 @@ export function PhoneMediaBrowser({
         <Card pad={22} r={24}>
           <View style={{ alignItems: 'center', gap: 10 }}>
             <Ionicons name={kind === 'video' ? 'videocam-off-outline' : 'images-outline'} size={44} color={accents.storage} />
-            <T v="h2" style={{ textAlign: 'center' }}>{mediaLabel} Permission Needed</T>
+            <T v="h2" style={{ textAlign: 'center' }}>Photos & Videos Permission Needed</T>
             <T v="small" style={{ textAlign: 'center', lineHeight: 20 }}>
               {permState === 'permanently_denied'
-                ? `Android blocked ${mediaLabel.toLowerCase()} permission. Open App Settings to allow ${mediaLabel.toLowerCase()} access.`
-                : `Allow ${mediaLabel.toLowerCase()} access so PattuVault can display your device ${mediaLabel.toLowerCase()} directly here. Nothing is uploaded until you choose it.`}
+                ? 'Android blocked Photos and videos permission. Open App Settings to allow access.'
+                : 'Allow Photos & Videos access so PattuVault can display your device photos and videos directly here. Nothing is uploaded until you choose it.'}
             </T>
             <View style={{ alignSelf: 'stretch', gap: 8, marginTop: 8 }}>
               <Button
-                title={canAskAgain ? `Allow ${mediaLabel}` : 'Open Android Settings'}
+                title={canAskAgain ? 'Allow Photos & Videos' : 'Open Android Settings'}
                 icon="shield-checkmark-outline"
                 onPress={() => void (canAskAgain ? handleGrantMedia() : Linking.openSettings())}
               />
+              <Button
+                title="Open App Settings"
+                icon="settings-outline"
+                variant="soft"
+                onPress={() => void Linking.openSettings()}
+              />
+              <Button
+                title={`Pick ${mediaLabel}`}
+                icon="add-circle-outline"
+                variant="ghost"
+                onPress={() => void handlePickManualMedia()}
+              />
             </View>
+            {permDiagnostic ? (
+              <T v="cap" c={colors.muted} style={{ textAlign: 'center', marginTop: 4 }}>{permDiagnostic}</T>
+            ) : null}
           </View>
         </Card>
       </ScrollView>
     );
+  }
+
+  async function handlePickManualMedia() {
+    try {
+      const count = await addPickedFiles(null, 'photos', kind === 'video' ? 'video/*' : 'image/*');
+      if (count > 0) {
+        showToast(`Added ${count} ${kind === 'video' ? 'video' : 'photo'}(s) to Upload Queue.`, 'ok');
+        onGoToQueue();
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : `Could not pick ${kind === 'video' ? 'video' : 'photo'}.`, 'error');
+    }
   }
 
   // 2. Real MediaStore Error State (never hide errors behind empty text)
@@ -731,6 +776,58 @@ export function PhoneMediaBrowser({
               <Button title="Retry" icon="refresh" accent={colors.danger} onPress={() => void loadInitial(selectedBucket)} />
               <Button title="Check Permissions" variant="soft" onPress={() => void handleGrantMedia()} />
             </View>
+          </View>
+        </Card>
+      </ScrollView>
+    );
+  }
+
+  // 3. Partial access active with 0 selected photos/videos: show recovery UI instead of misleading "No photos found"
+  if (permChecked && permState === 'partial' && items.length === 0 && displayItems.length === 0 && !loading) {
+    return (
+      <ScrollView
+        overScrollMode="always"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void loadInitial(selectedBucket); }} tintColor={accents.storage} />}
+        contentContainerStyle={{ flexGrow: 1, padding: 18, justifyContent: 'center', paddingBottom: insets.bottom + 120 }}
+      >
+        <Card pad={22} r={24}>
+          <View style={{ alignItems: 'center', gap: 10 }}>
+            <Ionicons name="shield-half-outline" size={44} color={colors.warn} />
+            <T v="h2" style={{ textAlign: 'center' }}>Limited Photos & Videos Access</T>
+            <T v="small" style={{ textAlign: 'center', lineHeight: 20 }}>
+              Android is currently allowing only partial access (0 {mediaLabel.toLowerCase()} visible). Tap below to grant full Photos & Videos access:
+            </T>
+            <View style={{ alignSelf: 'stretch', backgroundColor: colors.fill, borderRadius: 14, padding: 12, gap: 4 }}>
+              <T v="cap" c={colors.ink2}>1. Tap Allow Photos & Videos and choose Always allow all</T>
+              <T v="cap" c={colors.ink2}>2. If Settings already shows "Always allow all", switch to "Don't allow" then back to "Always allow all"</T>
+              <T v="cap" c={colors.ink2}>3. Return to PattuVault — your library loads automatically</T>
+            </View>
+            <View style={{ alignSelf: 'stretch', gap: 8, marginTop: 6 }}>
+              <Button
+                title="Allow Photos & Videos"
+                icon="shield-checkmark-outline"
+                accent="#3B4FF5"
+                onPress={() => void handleGrantMedia()}
+              />
+              <Button
+                title="Open App Settings"
+                icon="settings-outline"
+                variant="soft"
+                onPress={() => {
+                  showToast('Set Photos and videos permission to "Always allow all"', 'info');
+                  void Linking.openSettings();
+                }}
+              />
+              <Button
+                title={`Pick ${mediaLabel}`}
+                icon="add-circle-outline"
+                variant="ghost"
+                onPress={() => void handlePickManualMedia()}
+              />
+            </View>
+            {permDiagnostic ? (
+              <T v="cap" c={colors.muted} style={{ textAlign: 'center', marginTop: 4 }}>{permDiagnostic}</T>
+            ) : null}
           </View>
         </Card>
       </ScrollView>
@@ -764,17 +861,26 @@ export function PhoneMediaBrowser({
           <T v="cap" c={colors.ink} style={{ flex: 1 }}>
             {permState === 'partial'
               ? hasAccessibleItems
-                ? `Partial access active · showing selected ${mediaLabel.toLowerCase()}`
-                : `0 ${mediaLabel.toLowerCase()} selected under limited access`
-              : `${mediaLabel} permission needed to show phone ${mediaLabel.toLowerCase()}`}
+                ? 'Partial Photos & Videos access active · showing selected items'
+                : 'Limited Photos & Videos access (0 items selected)'
+              : 'Photos & Videos permission needed to show device media'}
           </T>
           <Button
-            title={permState === 'partial' ? 'Select more' : 'Allow'}
+            title="Allow"
             small
             variant="soft"
             accent={colors.warn}
             onPress={() => void handleGrantMedia()}
           />
+          {permState === 'partial' && (
+            <Button
+              title="Settings"
+              small
+              variant="ghost"
+              accent={colors.warn}
+              onPress={() => void Linking.openSettings()}
+            />
+          )}
         </View>
       )}
 
@@ -887,9 +993,17 @@ export function PhoneMediaBrowser({
                     : `No accessible ${mediaLabel.toLowerCase()} in this folder.`}
                 </T>
                 {permState === 'partial' ? (
-                  <View style={{ marginTop: 14 }}>
-                    <Button title={`Select ${mediaLabel} / Allow All`} small onPress={() => void handleGrantMedia()} />
+                  <View style={{ marginTop: 14, flexDirection: 'row', gap: 8 }}>
+                    <Button title="Allow Photos & Videos" small onPress={() => void handleGrantMedia()} />
+                    <Button title="Settings" small variant="soft" onPress={() => void Linking.openSettings()} />
                   </View>
+                ) : (
+                  <View style={{ marginTop: 14, gap: 8, alignItems: 'center' }}>
+                    <Button title={`Pick ${mediaLabel}`} small variant="soft" onPress={() => void handlePickManualMedia()} />
+                  </View>
+                )}
+                {permDiagnostic ? (
+                  <T v="cap" c={colors.muted} style={{ textAlign: 'center', marginTop: 10 }}>{permDiagnostic}</T>
                 ) : null}
               </View>
             }

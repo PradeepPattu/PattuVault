@@ -18,10 +18,9 @@ import {
   AppPermissionsSnapshot,
   grantContactsPermission,
   grantExactAlarmPermission,
+  grantMediaPermission,
   grantMicrophonePermission,
   grantNotificationsPermission,
-  grantPhotosPermission,
-  grantVideosPermission,
   inspectAppPermissions,
   PermissionEntry,
 } from '../services/permissions';
@@ -182,8 +181,7 @@ export function Onboarding() {
   const [enableBio, setEnableBio] = useState(false);
   const [permissionBusy, setPermissionBusy] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot>({
-    photos: { state: 'denied', granted: false, canAskAgain: true },
-    videos: { state: 'denied', granted: false, canAskAgain: true },
+    media: { state: 'denied', granted: false, canAskAgain: true },
     notifications: { state: 'denied', granted: false, canAskAgain: true },
     contacts: { state: 'denied', granted: false, canAskAgain: true },
     exactAlarms: { state: Platform.OS !== 'android' ? 'granted' : 'denied', granted: Platform.OS !== 'android', canAskAgain: true },
@@ -413,17 +411,10 @@ export function Onboarding() {
     }
   }
 
-  async function requestPhotosPermission() {
-    setPermissionBusy('photos');
-    try { await grantPhotosPermission(); await refreshPermissions(); }
-    catch { toast('Could not request Photos permission.', 'error'); }
-    finally { setPermissionBusy(null); }
-  }
-
-  async function requestVideosPermission() {
-    setPermissionBusy('videos');
-    try { await grantVideosPermission(); await refreshPermissions(); }
-    catch { toast('Could not request Videos permission.', 'error'); }
+  async function requestMediaPermission() {
+    setPermissionBusy('media');
+    try { await grantMediaPermission(); await refreshPermissions(); }
+    catch { toast('Could not request Photos & Videos permission.', 'error'); }
     finally { setPermissionBusy(null); }
   }
 
@@ -740,19 +731,11 @@ export function Onboarding() {
                 Grant each permission individually as needed. Nothing is uploaded automatically — you choose what enters PattuVault.
               </T>
               <PermissionCard
-                title="Photos"
-                description="View phone photos inside Storage (Phone Photos) so you can select specific pictures to back up. Supports Android partial access."
-                permission={permissions.photos}
-                busy={permissionBusy === 'photos'}
-                onRequest={requestPhotosPermission}
-                onSettings={openPermissionSettings}
-              />
-              <PermissionCard
-                title="Videos"
-                description="View phone videos inside Storage (Phone Videos) so you can select specific videos to back up. Supports Android partial access."
-                permission={permissions.videos}
-                busy={permissionBusy === 'videos'}
-                onRequest={requestVideosPermission}
+                title="Photos & Videos"
+                description="View your device photos and videos inside Storage so you can select items to back up. Supports Android partial access."
+                permission={permissions.media}
+                busy={permissionBusy === 'media'}
+                onRequest={requestMediaPermission}
                 onSettings={openPermissionSettings}
               />
               <PermissionCard title="Notifications" description="Show reminders and real alarms you create in PattuVault." permission={permissions.notifications} busy={permissionBusy === 'notifications'} onRequest={requestNotificationPermission} onSettings={openPermissionSettings} />

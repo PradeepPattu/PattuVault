@@ -3,7 +3,7 @@ import type { ExpoConfig } from 'expo/config';
 const config: ExpoConfig = {
   name: 'PattuVault',
   slug: 'pattuvault',
-  version: '1.0.0',
+  version: '1.0.4',
   orientation: 'portrait',
   userInterfaceStyle: 'light',
   backgroundColor: '#FFFFFF',

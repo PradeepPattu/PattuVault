@@ -22,12 +22,16 @@ export type MediaPermissionState = 'granted' | 'partial' | 'denied' | 'permanent
 export type MediaPermissionsStatus = {
   photos: MediaPermissionState;
   videos: MediaPermissionState;
+  media?: MediaPermissionState;
   photosGranted: boolean;
   videosGranted: boolean;
+  mediaGranted?: boolean;
   photosHasItems?: boolean;
   videosHasItems?: boolean;
   photosCanAskAgain: boolean;
   videosCanAskAgain: boolean;
+  mediaCanAskAgain?: boolean;
+  diagnostic?: string;
 };
 
 export type DeviceDocFolder = {
@@ -93,6 +97,9 @@ export type UpdateDownloadProgress = {
 
 type NativeBridge = {
   pickDirectoryTree(): Promise<PickedTreeFile[]>;
+  getFileInfo(uriOrPath: string): Promise<{ size: number; name: string }>;
+  stageFileChunk(uriOrPath: string, offsetBytes: number, lengthBytes: number, destName: string): Promise<{ path: string; size: number }>;
+  mergeFileChunks(chunkPathsJson: string, destName: string): Promise<{ path: string; size: number }>;
   stageContentUri(uri: string, destName: string): Promise<{ path: string; size: number }>;
   deleteLocalFile(localPath: string): Promise<boolean>;
   generateThumbnail(localPath: string, mimeType: string): Promise<{ path: string; width: number; height: number } | null>;
@@ -100,6 +107,8 @@ type NativeBridge = {
   setWallpaper(localPath: string, target: 'home' | 'lock' | 'both'): Promise<boolean>;
   getCacheInfo(): Promise<CacheInfo>;
   clearCache(includeDownloads: boolean): Promise<boolean>;
+  getAppVersion(): Promise<{ versionName: string; versionCode: number }>;
+  canRequestPackageInstalls(): Promise<boolean>;
   downloadAndValidateApk(apkUrl: string): Promise<{ apkPath: string; size: number; canRequestPackageInstalls: boolean }>;
   launchApkInstaller(apkPath: string): Promise<'installer_launched' | 'permission_required'>;
   shareMultipleFiles(itemsJson: string, title: string): Promise<boolean>;
@@ -136,6 +145,11 @@ const emitter = Platform.OS === 'android' && NativeModules.PattuVaultNative
 
 export const nativeFiles = {
   pickDirectoryTree: () => native().pickDirectoryTree(),
+  getFileInfo: (uriOrPath: string) => native().getFileInfo(uriOrPath),
+  stageFileChunk: (uriOrPath: string, offsetBytes: number, lengthBytes: number, destName: string) =>
+    native().stageFileChunk(uriOrPath, offsetBytes, lengthBytes, destName),
+  mergeFileChunks: (chunkPaths: string[], destName: string) =>
+    native().mergeFileChunks(JSON.stringify(chunkPaths), destName),
   stageContentUri: (uri: string, destName: string) => native().stageContentUri(uri, destName),
   deleteLocalFile: (localPath: string) => native().deleteLocalFile(localPath),
   generateThumbnail: (localPath: string, mimeType: string) => native().generateThumbnail(localPath, mimeType),
@@ -144,6 +158,14 @@ export const nativeFiles = {
   setWallpaper: (localPath: string, target: 'home' | 'lock' | 'both' = 'both') => native().setWallpaper(localPath, target),
   getCacheInfo: () => native().getCacheInfo(),
   clearCache: (includeDownloads: boolean) => native().clearCache(includeDownloads),
+  getAppVersion: (): Promise<{ versionName: string; versionCode: number } | null> =>
+    Platform.OS === 'android' && NativeModules.PattuVaultNative?.getAppVersion
+      ? native().getAppVersion()
+      : Promise.resolve(null),
+  canRequestPackageInstalls: (): Promise<boolean> =>
+    Platform.OS === 'android' && NativeModules.PattuVaultNative?.canRequestPackageInstalls
+      ? native().canRequestPackageInstalls()
+      : Promise.resolve(false),
   downloadAndValidateApk: (apkUrl: string) => native().downloadAndValidateApk(apkUrl),
   launchApkInstaller: (apkPath: string) => native().launchApkInstaller(apkPath),
   shareMultipleFiles: (items: { path: string; mimeType: string }[], title = 'Share media') =>

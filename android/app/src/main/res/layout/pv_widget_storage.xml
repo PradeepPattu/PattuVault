@@ -17,21 +17,33 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:src="@drawable/pv_ic_storage"
-            android:contentDescription="Storage" />
+        <FrameLayout
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:background="@drawable/pv_widget_icon_bg_indigo">
+            <ImageView
+                android:layout_width="17dp"
+                android:layout_height="17dp"
+                android:layout_gravity="center"
+                android:src="@drawable/pv_ic_storage"
+                android:contentDescription="Storage" />
+        </FrameLayout>
 
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:text="Storage"
-            android:textColor="#0F172A"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:layout_marginStart="9dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Storage"
+                android:textColor="#0F172A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/pv_storage_badge"
@@ -40,12 +52,12 @@
             android:background="@drawable/pv_widget_pill_bg"
             android:text="100 TB Cap"
             android:textColor="#4338CA"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:paddingStart="9dp"
             android:paddingEnd="9dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp" />
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp" />
     </LinearLayout>
 
     <LinearLayout
@@ -53,14 +65,14 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="12dp">
+        android:layout_marginTop="11dp">
 
         <ImageView
             android:id="@+id/pv_storage_ring"
-            android:layout_width="88dp"
-            android:layout_height="88dp"
+            android:layout_width="90dp"
+            android:layout_height="90dp"
             android:scaleType="fitCenter"
-            android:contentDescription="Storage capacity indicator" />
+            android:contentDescription="Storage circular ring" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -70,33 +82,12 @@
             android:orientation="vertical">
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="USED"
-                android:textColor="#64748B"
-                android:textSize="10.5sp"
-                android:letterSpacing="0.06"
-                android:textStyle="bold" />
-
-            <TextView
                 android:id="@+id/pv_storage_used"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="0 B"
                 android:textColor="#0F172A"
-                android:textSize="20sp"
-                android:textStyle="bold"
-                android:maxLines="1"
-                android:ellipsize="end" />
-
-            <TextView
-                android:id="@+id/pv_storage_avail"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Available: 100 TB"
-                android:textColor="#059669"
-                android:textSize="12.5sp"
+                android:textSize="21sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end" />
@@ -105,12 +96,81 @@
                 android:id="@+id/pv_storage_total"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="Total: 100 TB"
-                android:textColor="#475569"
-                android:textSize="12sp"
+                android:text="of 100 TB total"
+                android:textColor="#64748B"
+                android:textSize="11.5sp"
                 android:maxLines="1"
                 android:ellipsize="end" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:layout_marginTop="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.2"
+                    android:orientation="vertical"
+                    android:background="@drawable/pv_widget_inner_card_bg"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="AVAILABLE"
+                        android:textColor="#059669"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pv_storage_avail"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="100 TB"
+                        android:textColor="#0F172A"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold"
+                        android:maxLines="1"
+                        android:ellipsize="end" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="0.8"
+                    android:layout_marginStart="6dp"
+                    android:orientation="vertical"
+                    android:background="@drawable/pv_widget_inner_card_bg"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="ITEMS"
+                        android:textColor="#64748B"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pv_storage_count"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="0"
+                        android:textColor="#4338CA"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold"
+                        android:maxLines="1"
+                        android:ellipsize="end" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
@@ -119,14 +179,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:background="@drawable/pv_widget_tile_bg"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
+        android:background="@drawable/pv_widget_inner_card_bg"
+        android:paddingStart="11dp"
+        android:paddingEnd="11dp"
         android:paddingTop="6dp"
         android:paddingBottom="6dp"
-        android:text="0 photos · 0 videos · 0 docs"
+        android:text="Photos 0  ·  Videos 0  ·  Docs 0"
         android:textColor="#475569"
-        android:textSize="12sp"
+        android:textSize="11.5sp"
         android:maxLines="1"
         android:ellipsize="end" />
 </LinearLayout>

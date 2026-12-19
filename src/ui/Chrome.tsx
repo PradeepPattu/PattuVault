@@ -15,29 +15,32 @@ export function Page({ title, subtitle, accent = ACCENT, children, onRefresh, re
   const profile = useApp((s) => s.profile);
   const { setDrawer, push } = useUI();
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} overScrollMode="always" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-      refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={accent} colors={[accent]} progressViewOffset={insets.top + 10} /> : undefined}
-      contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + 10, paddingHorizontal: 20, paddingBottom: insets.bottom + 140 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        {headerLeft ?? <IconButton icon="grid-outline" onPress={() => setDrawer(true)} />}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          {headerRight}
-          <IconButton icon="sparkles-outline" color={ACCENT} onPress={() => push('laddu')} />
-          {!hideAvatar && (
-            <Pressable onPress={() => push('profile')} style={[{ borderRadius: 24, borderWidth: 2, borderColor: '#fff' }, shadow(0.15, 14, 5)]} accessibilityLabel="Profile">
-              <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={42} accent={accent} />
-            </Pressable>
-          )}
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <ScrollView style={{ flex: 1, backgroundColor: colors.bg }} overScrollMode="always" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+        refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={accent} colors={[accent]} progressViewOffset={insets.top + 10} /> : undefined}
+        contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: insets.bottom + 140 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          {headerLeft ?? <IconButton icon="grid-outline" onPress={() => setDrawer(true)} />}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            {headerRight}
+            <IconButton icon="sparkles-outline" color={ACCENT} onPress={() => push('laddu')} />
+            {!hideAvatar && (
+              <Pressable onPress={() => push('profile')} style={[{ borderRadius: 24, borderWidth: 2, borderColor: '#fff' }, shadow(0.15, 14, 5)]} accessibilityLabel="Profile">
+                <Avatar name={profile?.name ?? '?'} uri={profile?.picture} size={42} accent={accent} />
+              </Pressable>
+            )}
+          </View>
         </View>
-      </View>
-      {title ? (
-        <View style={{ marginTop: 22, marginBottom: 6, paddingHorizontal: 4 }}>
-          <T v="hero">{title}</T>
-          {subtitle ? <T v="small" style={{ marginTop: 4, fontSize: 14.5 }}>{subtitle}</T> : null}
-        </View>
-      ) : null}
-      {children}
-    </ScrollView>
+        {title ? (
+          <View style={{ marginTop: 22, marginBottom: 6, paddingHorizontal: 4 }}>
+            <T v="hero">{title}</T>
+            {subtitle ? <T v="small" style={{ marginTop: 4, fontSize: 14.5 }}>{subtitle}</T> : null}
+          </View>
+        ) : null}
+        {children}
+      </ScrollView>
+      <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: insets.top, backgroundColor: colors.bg, zIndex: 20 }} />
+    </View>
   );
 }
 

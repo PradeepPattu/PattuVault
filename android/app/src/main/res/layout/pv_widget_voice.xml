@@ -9,7 +9,7 @@
     android:paddingEnd="16dp"
     android:paddingTop="14dp"
     android:paddingBottom="14dp"
-    android:background="@drawable/pv_widget_card_bg">
+    android:background="@drawable/pv_widget_voice_bg">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -17,49 +17,68 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:src="@drawable/pv_ic_sparkle"
-            android:contentDescription="Laddu AI" />
+        <FrameLayout
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/pv_widget_voice_glass">
+            <ImageView
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="center"
+                android:src="@drawable/pv_ic_sparkle_light"
+                android:contentDescription="Laddu AI" />
+        </FrameLayout>
 
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:text="Laddu AI"
-            android:textColor="#0F172A"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:layout_marginStart="10dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Laddu AI"
+                android:textColor="#FFFFFF"
+                android:textSize="15.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Tamil · English Assistant"
+                android:textColor="#A5B4FC"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/pv_voice_status_pill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/pv_widget_pill_bg"
+            android:background="@drawable/pv_widget_voice_glass"
             android:text="Ready"
-            android:textColor="#4338CA"
-            android:textSize="11.5sp"
+            android:textColor="#E0E7FF"
+            android:textSize="11sp"
             android:textStyle="bold"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp" />
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/pv_voice_reply"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:background="@drawable/pv_widget_tile_bg"
+        android:layout_marginTop="11dp"
+        android:background="@drawable/pv_widget_voice_glass"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
         android:paddingTop="9dp"
         android:paddingBottom="9dp"
-        android:text="Tap Speak for Tamil or English reminders and payments"
-        android:textColor="#1E293B"
+        android:text="Say &quot;Naalaiku 7 mani alarm vai&quot; or &quot;Arun ku 500 kuduthen&quot;"
+        android:textColor="#E2E8F0"
         android:textSize="12.5sp"
         android:maxLines="2"
         android:ellipsize="end" />
@@ -67,15 +86,15 @@
     <LinearLayout
         android:id="@+id/pv_voice_cta"
         android:layout_width="match_parent"
-        android:layout_height="38dp"
-        android:layout_marginTop="10dp"
+        android:layout_height="40dp"
+        android:layout_marginTop="11dp"
         android:background="@drawable/pv_widget_mic_cta_bg"
         android:orientation="horizontal"
         android:gravity="center">
 
         <ImageView
-            android:layout_width="17dp"
-            android:layout_height="17dp"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
             android:src="@drawable/pv_ic_mic"
             android:contentDescription="Microphone" />
 
@@ -86,7 +105,7 @@
             android:layout_marginStart="8dp"
             android:text="Speak with Laddu"
             android:textColor="#FFFFFF"
-            android:textSize="13sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
